@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [ develop, main ]
+  # 필수 검사이므로 대상 브랜치·paths 필터를 두지 않는다. 검사가 생기지 않은 PR은 머지가 막힌다.
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  edge:
+    # 이미지를 빌드하고 가짜 Origin에 붙여 서명·만료·캐시·로그를 시험한다 (tests/run.sh). push는 하지 않는다
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check shell scripts
+        run: shellcheck -s sh docker-entrypoint.d/*.envsh && shellcheck tests/run.sh
+
+      - name: Build image
+        run: docker build --tag orbit-cdn-edge:test .
+
+      - name: Integration test
+        run: tests/run.sh orbit-cdn-edge:test
