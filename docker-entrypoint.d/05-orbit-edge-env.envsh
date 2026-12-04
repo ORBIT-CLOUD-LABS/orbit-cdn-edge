@@ -1,0 +1,61 @@
+#!/bin/sh
+# 공식 nginx 이미지 entrypoint가 템플릿을 바꾸기 전에 읽는다(.envsh는 source됨).
+# 값이 없거나 형식이 틀리면 컨테이너를 띄우지 않는다. 틀린 값으로 뜨면 모든 다운로드가 403이 되는데 기동 때는 드러나지 않기 때문이다.
+
+orbit_fail() {
+    echo "orbit-cdn-edge: $1" >&2
+    exit 1
+}
+
+orbit_match() {
+    printf '%s' "$1" | grep -Eq "$2"
+}
+
+: "${ORIGIN_CA_FILE:=/etc/ssl/certs/ca-certificates.crt}"
+: "${CACHE_MAX_SIZE:=20g}"
+: "${CACHE_INACTIVE:=7d}"
+: "${CACHE_VALID:=7d}"
+: "${CDN_URL_SIGNING_PREVIOUS_KEY_ID:=}"
+: "${CDN_URL_SIGNING_PREVIOUS_SECRET:=}"
+export ORIGIN_CA_FILE CACHE_MAX_SIZE CACHE_INACTIVE CACHE_VALID \
+    CDN_URL_SIGNING_PREVIOUS_KEY_ID CDN_URL_SIGNING_PREVIOUS_SECRET
+
+# Edge 이름과 앞 경로. 서버 orbit.cdn.edges의 id와 base-url 끝 경로와 같아야 한다 (예: edge-seoul, seoul)
+orbit_match "${EDGE_ID:-}" '^edge-[a-z0-9-]+$' || orbit_fail "EDGE_ID 형식이 아닙니다 (예: edge-seoul)"
+orbit_match "${EDGE_PATH:-}" '^[a-z0-9-]+$' || orbit_fail "EDGE_PATH 형식이 아닙니다 (예: seoul)"
+
+# Origin은 서버와 같은 S3 인터페이스 엔드포인트(ORIGIN_ENDPOINT, 예: https://bucket.vpce-….s3.<리전>.vpce.amazonaws.com)에
+# path-style(/<버킷>/firmware/...)로 붙는다. 서버 OriginStorageConfig의 forcePathStyle과 같다
+orbit_match "${ORIGIN_ENDPOINT:-}" '^https://[A-Za-z0-9.-]+(:[0-9]+)?/?$' \
+    || orbit_fail "ORIGIN_ENDPOINT가 없거나 https://호스트[:포트] 형식이 아닙니다"
+orbit_match "${ORIGIN_BUCKET:-}" '^[a-z0-9][a-z0-9.-]*[a-z0-9]$' || orbit_fail "ORIGIN_BUCKET이 없거나 버킷 이름이 아닙니다"
+ORIGIN_HOST="${ORIGIN_ENDPOINT#https://}"
+ORIGIN_HOST="${ORIGIN_HOST%/}"
+ORIGIN_PORT=443
+case "$ORIGIN_HOST" in
+    *:*) ORIGIN_PORT="${ORIGIN_HOST##*:}"; ORIGIN_HOST="${ORIGIN_HOST%:*}" ;;
+esac
+export ORIGIN_HOST ORIGIN_PORT
+[ -r "$ORIGIN_CA_FILE" ] || orbit_fail "ORIGIN_CA_FILE을 읽을 수 없습니다"
+
+# 서버 UrlSigningProperties와 같은 조건: kid는 영문·숫자·_·-, 비밀값은 32자 이상이고 공백·줄바꿈 없음
+orbit_check_key() {
+    orbit_match "$1" '^[A-Za-z0-9_-]+$' || orbit_fail "$3 형식이 아닙니다"
+    [ "${#2}" -ge 32 ] || orbit_fail "$4가 32자보다 짧습니다"
+    case "$2" in
+        *[[:space:]\"\\]*) orbit_fail "$4에 공백·따옴표·역슬래시가 있습니다" ;;
+    esac
+}
+orbit_check_key "${CDN_URL_SIGNING_KEY_ID:-}" "${CDN_URL_SIGNING_SECRET:-}" CDN_URL_SIGNING_KEY_ID CDN_URL_SIGNING_SECRET
+if [ -n "$CDN_URL_SIGNING_PREVIOUS_KEY_ID$CDN_URL_SIGNING_PREVIOUS_SECRET" ]; then
+    orbit_check_key "$CDN_URL_SIGNING_PREVIOUS_KEY_ID" "$CDN_URL_SIGNING_PREVIOUS_SECRET" \
+        CDN_URL_SIGNING_PREVIOUS_KEY_ID CDN_URL_SIGNING_PREVIOUS_SECRET
+    [ "$CDN_URL_SIGNING_PREVIOUS_KEY_ID" != "$CDN_URL_SIGNING_KEY_ID" ] \
+        || orbit_fail "CDN_URL_SIGNING_PREVIOUS_KEY_ID가 지금 키와 같습니다"
+fi
+
+orbit_match "$CACHE_MAX_SIZE" '^[0-9]+[kmg]?$' || orbit_fail "CACHE_MAX_SIZE 형식이 아닙니다 (예: 20g)"
+orbit_match "$CACHE_INACTIVE" '^[0-9]+[smhd]$' || orbit_fail "CACHE_INACTIVE 형식이 아닙니다 (예: 7d)"
+orbit_match "$CACHE_VALID" '^[0-9]+[smhd]$' || orbit_fail "CACHE_VALID 형식이 아닙니다 (예: 7d)"
+
+unset -f orbit_fail orbit_match orbit_check_key

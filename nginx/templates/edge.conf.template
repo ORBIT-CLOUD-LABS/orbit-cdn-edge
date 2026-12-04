@@ -1,0 +1,135 @@
+# 컨테이너가 뜰 때 공식 이미지의 envsubst가 /etc/nginx/conf.d/edge.conf로 바꾼다.
+# 값의 기본값과 형식 검사는 docker-entrypoint.d/05-orbit-edge-env.envsh.
+
+# URL의 kid로 서명 비밀값을 고른다. 모르는 kid는 빈 값이 되어 403이다.
+# 비밀값을 바꿀 때는 새 키를 CURRENT로, 앞 키를 PREVIOUS로 두고, 앞 키로 서명한 URL이 모두 만료되면 PREVIOUS를 비운다.
+map $arg_kid $edge_secret {
+    default "";
+    "${CDN_URL_SIGNING_KEY_ID}" "${CDN_URL_SIGNING_SECRET}";
+    "${CDN_URL_SIGNING_PREVIOUS_KEY_ID}" "${CDN_URL_SIGNING_PREVIOUS_SECRET}";
+}
+
+# Origin에 넘길 경로는 차량이 보낸 인코딩 그대로를 쓴다. 서명 검증과 캐시 키는 디코딩된 경로($edge_path)를 쓴다
+map $request_uri $edge_origin_uri {
+    default "";
+    "~^/${EDGE_PATH}(?<raw>/firmware/[^?]*)" $raw;
+}
+
+proxy_cache_path /var/cache/nginx/firmware levels=1:2 keys_zone=firmware:32m
+                 max_size=${CACHE_MAX_SIZE} inactive=${CACHE_INACTIVE} use_temp_path=off;
+
+upstream origin {
+    server ${ORIGIN_HOST}:${ORIGIN_PORT};
+    keepalive 16;
+}
+
+server {
+    listen 8080 default_server;
+    server_name _;
+
+    set $edge_id "${EDGE_ID}";
+    set $edge_reason "";
+    set $edge_path "";
+
+    # 모든 응답에 Edge 이름을 붙인다. 차량 결과 보고와 접근 로그를 맞춰 볼 때 쓴다
+    add_header X-Edge-ID $edge_id always;
+
+    # 서버(OTA)가 {base-url}/healthz로 10초마다 확인한다. Pod readiness도 같은 경로를 쓴다
+    location = /${EDGE_PATH}/healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # /<edge>/firmware/... 만 받는다. 앞 경로(/<edge>)는 여기서 뗀다 (Traefik Middleware를 쓰지 않음)
+    location ~ ^/${EDGE_PATH}(?<firmware_path>/firmware/.+)$ {
+        set $edge_path $firmware_path;
+
+        if ($request_method !~ ^(GET|HEAD)$) {
+            set $edge_reason method;
+            return 405;
+        }
+        if ($edge_secret = "") {
+            set $edge_reason unknown_kid;
+            return 403;
+        }
+
+        # 서버 SecureLinkSigner와 같은 식: base64url(MD5("{expires}{path} {secret}"))
+        secure_link $arg_md5,$arg_expires;
+        secure_link_md5 "$secure_link_expires$edge_path $edge_secret";
+
+        if ($secure_link = "") {
+            set $edge_reason signature;
+            return 403;
+        }
+        if ($secure_link = "0") {
+            set $edge_reason expired;
+            return 410;
+        }
+
+        rewrite ^ /__origin last;
+    }
+
+    # 검증을 통과한 요청만 들어온다. 캐시 키는 앞 경로와 쿼리를 뺀 Origin 경로다
+    location = /__origin {
+        internal;
+
+        proxy_cache firmware;
+        proxy_cache_key $edge_path;
+        proxy_cache_valid 200 ${CACHE_VALID};
+        proxy_cache_lock on;
+        proxy_cache_lock_age 10m;
+        proxy_cache_lock_timeout 10m;
+        proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;
+        # 객체에 붙은 Cache-Control로 캐시 여부가 바뀌지 않게 위의 유효 기간만 쓴다
+        proxy_ignore_headers Cache-Control Expires Set-Cookie;
+        add_header X-Cache-Status $upstream_cache_status always;
+        add_header X-Edge-ID $edge_id always;
+
+        # S3 인터페이스 엔드포인트(VPCE)로 서명 없이 path-style로 읽는다. 버킷 정책이 VPCE 경유 firmware/* 읽기만 허용한다
+        proxy_pass https://origin/${ORIGIN_BUCKET}$edge_origin_uri;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host ${ORIGIN_HOST};
+        proxy_set_header Authorization "";
+        proxy_set_header Cookie "";
+        proxy_ssl_server_name on;
+        proxy_ssl_name ${ORIGIN_HOST};
+        proxy_ssl_verify on;
+        proxy_ssl_verify_depth 3;
+        proxy_ssl_trusted_certificate ${ORIGIN_CA_FILE};
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 60s;
+
+        proxy_hide_header x-amz-id-2;
+        proxy_hide_header x-amz-request-id;
+        proxy_hide_header x-amz-server-side-encryption;
+        proxy_hide_header x-amz-version-id;
+        proxy_hide_header x-amz-expiration;
+        proxy_hide_header Set-Cookie;
+
+        # ListBucket 권한이 없으면 S3는 없는 객체에 403을 준다. 차량에는 404로 준다
+        proxy_intercept_errors on;
+        error_page 403 404 = @origin_not_found;
+    }
+
+    location @origin_not_found {
+        set $edge_reason origin_not_found;
+        default_type text/plain;
+        return 404 "not found\n";
+    }
+
+    location / {
+        return 404;
+    }
+}
+
+# stub_status는 같은 Pod의 exporter(nginx-prometheus-exporter)만 읽는다
+server {
+    listen 127.0.0.1:8081;
+    access_log off;
+
+    location = /stub_status {
+        stub_status;
+    }
+}
