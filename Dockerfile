@@ -12,6 +12,7 @@ RUN rm -f /etc/nginx/conf.d/default.conf \
 
 COPY nginx/nginx.conf /etc/nginx/nginx.conf
 COPY nginx/templates/ /etc/nginx/templates/
+COPY nginx/njs/ /etc/nginx/njs/
 COPY --chmod=755 docker-entrypoint.d/05-orbit-edge-env.envsh /docker-entrypoint.d/
 
 USER nginx

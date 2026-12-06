@@ -17,6 +17,9 @@ orbit_match() {
 : "${CACHE_VALID:=7d}"
 : "${CDN_URL_SIGNING_PREVIOUS_KEY_ID:=}"
 : "${CDN_URL_SIGNING_PREVIOUS_SECRET:=}"
+: "${EDGE_BLOCKLIST_CA_FILE:=/etc/ssl/certs/ca-certificates.crt}"
+: "${EDGE_RESOLVER:=$(awk '$1 == "nameserver" { print $2; exit }' /etc/resolv.conf 2> /dev/null)}"
+export EDGE_BLOCKLIST_CA_FILE EDGE_RESOLVER
 export ORIGIN_CA_FILE CACHE_MAX_SIZE CACHE_INACTIVE CACHE_VALID \
     CDN_URL_SIGNING_PREVIOUS_KEY_ID CDN_URL_SIGNING_PREVIOUS_SECRET
 
@@ -53,6 +56,13 @@ if [ -n "$CDN_URL_SIGNING_PREVIOUS_KEY_ID$CDN_URL_SIGNING_PREVIOUS_SECRET" ]; th
     [ "$CDN_URL_SIGNING_PREVIOUS_KEY_ID" != "$CDN_URL_SIGNING_KEY_ID" ] \
         || orbit_fail "CDN_URL_SIGNING_PREVIOUS_KEY_ID가 지금 키와 같습니다"
 fi
+
+# 차단 목록: 서버 내부 API 주소와 Edge 토큰(서버 orbit.cdn-edge.token과 같은 Vault 값)
+orbit_match "${EDGE_BLOCKLIST_URL:-}" '^https://[A-Za-z0-9.-]+(:[0-9]+)?/[^[:space:]]*$' \
+    || orbit_fail "EDGE_BLOCKLIST_URL이 없거나 https:// 주소가 아닙니다"
+[ "${#CDN_EDGE_TOKEN}" -ge 32 ] || orbit_fail "CDN_EDGE_TOKEN이 없거나 32자보다 짧습니다"
+[ -r "$EDGE_BLOCKLIST_CA_FILE" ] || orbit_fail "EDGE_BLOCKLIST_CA_FILE을 읽을 수 없습니다"
+orbit_match "${EDGE_RESOLVER:-}" '^[0-9.]+$' || orbit_fail "EDGE_RESOLVER가 없거나 IPv4 주소가 아닙니다"
 
 orbit_match "$CACHE_MAX_SIZE" '^[0-9]+[kmg]?$' || orbit_fail "CACHE_MAX_SIZE 형식이 아닙니다 (예: 20g)"
 orbit_match "$CACHE_INACTIVE" '^[0-9]+[smhd]$' || orbit_fail "CACHE_INACTIVE 형식이 아닙니다 (예: 7d)"
