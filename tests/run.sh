@@ -13,6 +13,7 @@ KID=v1
 SECRET="test-url-signing-secret-0123456789abcdef"
 OLD_KID=v0
 OLD_SECRET="old-url-signing-secret-0123456789abcdef"
+EDGE_TOKEN="test-cdn-edge-token-0123456789abcdef"
 FILE=/firmware/MODEL-A/1.0.0/firmware.bin
 PASS=0
 
@@ -41,6 +42,12 @@ openssl x509 -req -in "$WORK/origin.csr" -CA "$WORK/ca.crt" -CAkey "$WORK/ca.key
 mkdir -p "$WORK/root/test-bucket$(dirname "$FILE")"
 head -c 3145728 /dev/urandom > "$WORK/root/test-bucket$FILE"
 WANT_SHA="$(sha256sum "$WORK/root/test-bucket$FILE" | cut -d' ' -f1)"
+# 가짜 서버(ota) 차단 목록도 같은 컨테이너가 준다. 토큰이 맞을 때만 /work/blocklist.json을 준다
+write_blocklist() { # write_blocklist <version> <"경로","경로">
+    printf '{"isSuccess":true,"code":"OK","message":"ok","data":{"version":%s,"blockedPaths":[%s]},"error":null}' \
+        "$1" "$2" > "$WORK/blocklist.json"
+}
+write_blocklist 1 ""
 cat > "$WORK/origin.conf" <<'EOF'
 server {
     listen 443 ssl;
@@ -48,6 +55,11 @@ server {
     ssl_certificate_key /work/origin.key;
     root /work/root;
     access_log /work/origin.log;
+    location = /api/v1/internal/cdn/blocklist {
+        if ($http_x_cdn_token != "test-cdn-edge-token-0123456789abcdef") { return 401; }
+        default_type application/json;
+        alias /work/blocklist.json;
+    }
     location / { error_page 404 =403 /403; }
     location = /403 { internal; return 403; }
 }
@@ -65,6 +77,8 @@ docker run -d --name "$RUN-edge" --network "$NET" -p 127.0.0.1::8080 \
     -e ORIGIN_ENDPOINT=https://origin.test -e ORIGIN_BUCKET=test-bucket -e ORIGIN_CA_FILE=/work/ca.crt -v "$WORK/ca.crt:/work/ca.crt:ro" \
     -e CDN_URL_SIGNING_KEY_ID="$KID" -e CDN_URL_SIGNING_SECRET="$SECRET" \
     -e CDN_URL_SIGNING_PREVIOUS_KEY_ID="$OLD_KID" -e CDN_URL_SIGNING_PREVIOUS_SECRET="$OLD_SECRET" \
+    -e EDGE_BLOCKLIST_URL=https://origin.test/api/v1/internal/cdn/blocklist -e EDGE_BLOCKLIST_CA_FILE=/work/ca.crt \
+    -e CDN_EDGE_TOKEN="$EDGE_TOKEN" \
     "$IMAGE" > /dev/null
 PORT="$(docker port "$RUN-edge" 8080 | head -n 1 | sed 's/.*://')"
 BASE="http://127.0.0.1:$PORT"
@@ -82,6 +96,13 @@ url() { # url <edge> <path> <expires> [kid] [secret]
     echo "$BASE/$1$2?md5=$(sign "$2" "$3" "$secret")&expires=$3&kid=$kid"
 }
 status() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+wait_status() { # wait_status <기대 코드> <url>  (차단 목록은 5초마다 받으므로 12초까지 기다린다)
+    for _ in $(seq 1 24); do
+        [ "$(status "$2")" = "$1" ] && return 0
+        sleep 0.5
+    done
+    return 1
+}
 header() { curl -s -D - -o /dev/null "${@:2}" | tr -d '\r' | sed -n "s/^$1: //Ip" | head -n 1; }
 
 FUTURE=$(( $(date +%s) + 3600 ))
@@ -143,22 +164,46 @@ ok "없는 파일 404 (Origin 403 → 404, 캐시 안 함)"
 [ "$(status "$(url seoul-other "$FILE" "$FUTURE")")" = 404 ] || fail "/seoul-other 404"
 ok "다른 앞 경로 404"
 
+write_blocklist 2 "\"$FILE\""
+wait_status 410 "$U" || fail "차단 목록의 경로 410"
+[ "$(status "$BAD")" = 410 ] || fail "차단이 서명 확인보다 먼저"
+[ "$(status "$U3")" = 200 ] || fail "목록에 없는 경로 200"
+ok "차단 목록의 경로 410 (캐시 HIT여도, 서명 확인보다 먼저)"
+
+echo 'not json' > "$WORK/blocklist.json"
+sleep 6
+[ "$(status "$U")" = 410 ] || fail "목록을 못 받으면 마지막 목록 유지"
+ok "목록을 받지 못하면 마지막 목록 유지"
+
+write_blocklist 3 ""
+wait_status 200 "$U" || fail "목록에서 빠지면 다시 200"
+ok "목록에서 빠지면 다시 200"
+
 # grep -q가 먼저 끝나면 앞 명령이 SIGPIPE로 실패하므로(pipefail) 로그를 먼저 받아 둔다
 LOG="$(docker logs "$RUN-edge" 2>&1)"
 grep -q '"status":410,"reason":"expired"' <<<"$LOG" || fail "로그 reason"
 if grep -q 'md5=' <<<"$LOG"; then fail "로그에 서명 쿼리가 남음"; fi
 grep -q '"cache":"HIT"' <<<"$LOG" || fail "로그 cache"
-ok "JSON 로그 (reason, cache), 서명 쿼리 없음"
+grep -q '"status":410,"reason":"revoked"' <<<"$LOG" || fail "로그 차단 reason"
+grep -q '"event":"blocklist_sync","edge_id":"edge-seoul","result":"invalid_body"' <<<"$LOG" || fail "로그 목록 동기화 실패"
+if grep -q "$EDGE_TOKEN" <<<"$LOG"; then fail "로그에 Edge 토큰이 남음"; fi
+ok "JSON 로그 (reason, cache, 목록 동기화), 서명 쿼리·토큰 없음"
 
 [ "$(docker exec "$RUN-edge" wget -qO- http://127.0.0.1:8081/stub_status | head -n 1 | cut -d: -f1)" = "Active connections" ] \
     || fail "stub_status"
 [ "$(status "$BASE/stub_status")" = 404 ] || fail "stub_status 밖에서 404"
 ok "stub_status는 파드 안에서만"
 
-if docker run --rm -e EDGE_ID=edge-seoul -e EDGE_PATH=seoul -e ORIGIN_ENDPOINT=https://origin.test -e ORIGIN_BUCKET=test-bucket \
-    -e CDN_URL_SIGNING_KEY_ID="$KID" -e CDN_URL_SIGNING_SECRET=short "$IMAGE" nginx -t > /dev/null 2>&1; then
-    fail "짧은 비밀값으로 뜸"
-fi
-ok "짧은 비밀값이면 뜨지 않음"
+# 기동 검사 시험: 하나만 틀리게 넣어 그 값 때문에 뜨지 않는지 본다. 먼저 모두 맞는 값으로 뜨는지 확인한다
+starts() {
+    docker run --rm --network "$NET" -e EDGE_ID=edge-seoul -e EDGE_PATH=seoul -e ORIGIN_ENDPOINT=https://origin.test \
+        -e ORIGIN_BUCKET=test-bucket \
+        -e EDGE_BLOCKLIST_URL=https://origin.test/api/v1/internal/cdn/blocklist -e CDN_URL_SIGNING_KEY_ID="$KID" "$@" \
+        "$IMAGE" nginx -t > /dev/null 2>&1
+}
+starts -e CDN_URL_SIGNING_SECRET="$SECRET" -e CDN_EDGE_TOKEN="$EDGE_TOKEN" || fail "맞는 값으로 뜨지 않음"
+if starts -e CDN_URL_SIGNING_SECRET=short -e CDN_EDGE_TOKEN="$EDGE_TOKEN"; then fail "짧은 비밀값으로 뜸"; fi
+if starts -e CDN_URL_SIGNING_SECRET="$SECRET"; then fail "Edge 토큰 없이 뜸"; fi
+ok "짧은 비밀값이나 Edge 토큰이 없으면 뜨지 않음"
 
 echo "통과 $PASS개"
