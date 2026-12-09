@@ -35,6 +35,8 @@ server {
     set $edge_id "${EDGE_ID}";
     set $edge_reason "";
     set $edge_path "";
+    # 접근 로그 path. 검증을 통과한 요청은 /__origin으로 내부 이동해 $uri가 바뀌므로, location을 고르기 전(server 단계)에 받아 둔다
+    set $edge_log_path $uri;
 
     # 모든 응답에 Edge 이름을 붙인다. 차량 결과 보고와 접근 로그를 맞춰 볼 때 쓴다
     add_header X-Edge-ID $edge_id always;
