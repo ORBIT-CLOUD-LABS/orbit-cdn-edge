@@ -189,6 +189,14 @@ grep -q '"event":"blocklist_sync","edge_id":"edge-seoul","result":"invalid_body"
 if grep -q "$EDGE_TOKEN" <<<"$LOG"; then fail "로그에 Edge 토큰이 남음"; fi
 ok "JSON 로그 (reason, cache, 목록 동기화), 서명 쿼리·토큰 없음"
 
+# path는 내부 이동(/__origin) 뒤에도 요청 경로 그대로 (#8)
+grep -Eq "\"path\":\"/seoul$FILE\",[^}]*\"status\":200,[^}]*\"cache\":\"MISS\"" <<<"$LOG" || fail "로그 path (200 MISS)"
+grep -Eq "\"path\":\"/seoul$FILE\",[^}]*\"status\":200,[^}]*\"cache\":\"HIT\"" <<<"$LOG" || fail "로그 path (200 HIT)"
+grep -Eq "\"path\":\"/seoul$FILE\",[^}]*\"status\":403,\"reason\":\"signature\"" <<<"$LOG" || fail "로그 path (403)"
+grep -Eq "\"path\":\"/seoul$MISSING\",[^}]*\"status\":404,\"reason\":\"origin_not_found\"" <<<"$LOG" || fail "로그 path (404 origin_not_found)"
+if grep -q '/__origin' <<<"$LOG"; then fail "로그에 /__origin이 남음"; fi
+ok "로그 path는 요청 경로 (200 MISS·HIT, 403, 404), /__origin 없음"
+
 [ "$(docker exec "$RUN-edge" wget -qO- http://127.0.0.1:8081/stub_status | head -n 1 | cut -d: -f1)" = "Active connections" ] \
     || fail "stub_status"
 [ "$(status "$BASE/stub_status")" = 404 ] || fail "stub_status 밖에서 404"

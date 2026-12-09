@@ -50,7 +50,7 @@ ORBIT CDN Edge 이미지. 공식 nginx(stable)에 Edge 설정을 넣은 이미�
 
 ## 관측
 
-- 접근 로그: 표준 출력에 JSON 한 줄. `edge_id`, `pod`, `path`, `kid`, `range`, `status`, `reason`, `cache`, `upstream_status`, `upstream_response_time`, `request_time`, `bytes`. 서명 쿼리(`md5`, `expires`)는 남기지 않는다.
+- 접근 로그: 표준 출력에 JSON 한 줄. `edge_id`, `pod`, `path`(차량이 요청한 경로 `/<EDGE_PATH>/firmware/...`, 캐시·Origin으로 넘어간 요청도 같음), `kid`, `range`, `status`, `reason`, `cache`, `upstream_status`, `upstream_response_time`, `request_time`, `bytes`. 서명 쿼리(`md5`, `expires`)는 남기지 않는다.
 - 차단 목록 동기화: 표준 오류에 `{"event":"blocklist_sync","edge_id":…,"result":…}`. 목록이 바뀌었을 때(`updated`, `blocklist_version`, `added`, `removed`), 처음 받았을 때, 실패 상태가 바뀌었을 때(`fetch_failed`, `http_<코드>`, `invalid_body`)만 남긴다.
 - 지표: `127.0.0.1:8081/stub_status`. 같은 Pod의 nginx-prometheus-exporter가 읽는다.
 
