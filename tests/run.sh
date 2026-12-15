@@ -15,6 +15,7 @@ OLD_KID=v0
 OLD_SECRET="old-url-signing-secret-0123456789abcdef"
 EDGE_TOKEN="test-cdn-edge-token-0123456789abcdef"
 FILE=/firmware/MODEL-A/1.0.0/firmware.bin
+BOOT_FILE=/firmware/BOOT/1.0.0/firmware.bin
 SLOW_FILE=/firmware/SLOW/1.0.0/firmware.bin
 PASS=0
 
@@ -43,6 +44,8 @@ openssl x509 -req -in "$WORK/origin.csr" -CA "$WORK/ca.crt" -CAkey "$WORK/ca.key
 mkdir -p "$WORK/root/test-bucket$(dirname "$FILE")"
 head -c 3145728 /dev/urandom > "$WORK/root/test-bucket$FILE"
 WANT_SHA="$(sha256sum "$WORK/root/test-bucket$FILE" | cut -d' ' -f1)"
+mkdir -p "$WORK/root/test-bucket$(dirname "$BOOT_FILE")"
+printf '기동 중 펌웨어\n' > "$WORK/root/test-bucket$BOOT_FILE"
 # 가짜 서버(ota)도 같은 컨테이너가 맡는다. 내부 API 두 곳 모두 토큰을 검사한다.
 write_blocklist() { # write_blocklist <version> <"경로","경로">
     printf '{"isSuccess":true,"code":"OK","message":"ok","data":{"version":%s,"blockedPaths":[%s]},"error":null}' \
@@ -54,10 +57,12 @@ write_purges() { # write_purges <after> <lastId> <"경로","경로">
         "$2" "$3" > "$WORK/purges.next.json"
     mv "$WORK/purges.next.json" "$WORK/purges-$1.json"
 }
-write_purges 0 0 ""
-write_purges 1 1 ""
-write_purges 2 2 ""
-write_purges 3 3 ""
+write_purges "" 10 ""
+write_purges 10 10 ""
+write_purges 11 11 ""
+write_purges 12 12 ""
+write_purges 13 13 ""
+touch "$WORK/purges.unavailable"
 cat > "$WORK/origin.conf" <<'EOF'
 server {
     listen 443 ssl;
@@ -73,7 +78,7 @@ server {
     location = /api/v1/internal/cdn/purges {
         if ($http_x_cdn_token != "test-cdn-edge-token-0123456789abcdef") { return 401; }
         if (-f /work/purges.unavailable) { return 503; }
-        if ($arg_after !~ "^[0-3]$") { return 400; }
+        if ($arg_after !~ "^(1[0-3])?$") { return 400; }
         default_type application/json;
         alias /work/purges-$arg_after.json;
     }
@@ -135,6 +140,14 @@ wait_purge_result() {
     fail "퍼지 동기화 결과 $1 확인"
 }
 
+wait_purge_after() {
+    for _ in $(seq 1 48); do
+        grep -Fq "GET /api/v1/internal/cdn/purges?after=$1 " "$WORK/origin.log" && return 0
+        sleep 0.25
+    done
+    fail "퍼지 서버 요청 after=$1 확인"
+}
+
 check_purged_download() { # check_purged_download <url> <새 파일 sha256>
     # 폴링 중 첫 MISS의 헤더와 본문을 같은 응답에서 확인한다. 주기 5초에 실행 여유 1초를 둔다.
     local cache_status got
@@ -156,6 +169,18 @@ FUTURE=$(( $(date +%s) + 3600 ))
 [ "$(status "$BASE/seoul/healthz")" = 200 ] || fail "healthz 200"
 [ "$(header X-Edge-ID "$BASE/seoul/healthz")" = edge-seoul ] || fail "healthz X-Edge-ID"
 ok "healthz 200, X-Edge-ID"
+
+wait_purge_result http_503
+grep -Fq 'GET /api/v1/internal/cdn/purges HTTP/' "$WORK/origin.log" || fail "첫 퍼지 조회에 after가 포함됨"
+BOOT_URL="$(url seoul "$BOOT_FILE" "$FUTURE")"
+[ "$(header X-Cache-Status "$BOOT_URL")" = BYPASS ] || fail "기동 퍼지 조회 실패 중 캐시 BYPASS"
+[ "$(curl -fs "$BOOT_URL")" = '기동 중 펌웨어' ] || fail "기동 퍼지 조회 실패 중 다운로드"
+[ "$(origin_hits "$BOOT_FILE")" = 2 ] || fail "시작 ID를 받기 전 두 요청 모두 Origin 조회"
+rm "$WORK/purges.unavailable"
+wait_purge_after 10
+[ "$(header X-Cache-Status "$BOOT_URL")" = MISS ] || fail "시작 ID를 받기 전에는 저장하지 않음"
+[ "$(header X-Cache-Status "$BOOT_URL")" = HIT ] || fail "시작 ID를 받은 뒤 캐시 HIT"
+ok "기동 퍼지 API 장애 중 다운로드 BYPASS, 복구 후 서버 시작 ID부터 조회하고 캐시 사용"
 
 U="$(url seoul "$FILE" "$FUTURE")"
 [ "$(header X-Cache-Status "$U")" = MISS ] || fail "첫 요청 MISS"
@@ -229,7 +254,7 @@ ok "목록에서 빠지면 다시 200"
 printf '새 펌웨어\n' > "$WORK/replacement.bin"
 PURGE_SHA="$(sha256sum "$WORK/replacement.bin" | cut -d' ' -f1)"
 mv "$WORK/replacement.bin" "$WORK/root/test-bucket$FILE"
-write_purges 0 1 "\"$FILE\""
+write_purges 10 11 "\"$FILE\""
 check_purged_download "$U" "$PURGE_SHA"
 [ "$(header X-Cache-Status "$U3")" = HIT ] || fail "퍼지 목록에 없는 파일은 HIT"
 ok "퍼지 후 MISS, Origin의 새 파일, 다른 캐시 HIT"
@@ -239,26 +264,26 @@ printf '복구 후 펌웨어\n' > "$WORK/replacement.bin"
 RECOVERED_SHA="$(sha256sum "$WORK/replacement.bin" | cut -d' ' -f1)"
 mv "$WORK/replacement.bin" "$WORK/root/test-bucket$FILE2"
 touch "$WORK/purges.unavailable"
-wait_purge_result http_503
+wait_purge_result http_503 2
 [ "$(header X-Cache-Status "$U3")" = HIT ] || fail "퍼지 API 503 중 캐시 HIT"
 [ "$(curl -fs "$U3" | sha256sum | cut -d' ' -f1)" = "$FILE2_SHA" ] || fail "퍼지 API 503 중 다운로드"
 ok "퍼지 API 503 중에도 기존 파일 다운로드"
 
 printf 'not json\n' > "$WORK/purges.next.json"
-mv "$WORK/purges.next.json" "$WORK/purges-1.json"
+mv "$WORK/purges.next.json" "$WORK/purges-11.json"
 rm "$WORK/purges.unavailable"
 wait_purge_result invalid_body
 [ "$(header X-Cache-Status "$U3")" = HIT ] || fail "잘못된 퍼지 JSON을 받은 뒤 캐시 HIT"
 [ "$(curl -fs "$U3" | sha256sum | cut -d' ' -f1)" = "$FILE2_SHA" ] || fail "잘못된 퍼지 JSON을 받은 뒤 다운로드"
 ok "잘못된 퍼지 JSON을 받은 뒤에도 기존 파일 다운로드"
 
-# 밀린 경로는 after=1 요청에만 내려준다. 실패 중 ID가 바뀌었으면 기존 캐시가 남는다.
-write_purges 1 2 "\"$FILE2\""
+# 밀린 경로는 after=11 요청에만 내려준다. 실패 중 ID가 바뀌었으면 기존 캐시가 남는다.
+write_purges 11 12 "\"$FILE2\""
 check_purged_download "$U3" "$RECOVERED_SHA"
 ok "복구 후 같은 after로 밀린 퍼지 재시도, 새 파일 다운로드"
 
 # 경로가 비었는데 ID가 전진하는 응답도 처리 위치를 바꾸면 안 된다.
-write_purges 2 3 ""
+write_purges 12 13 ""
 wait_purge_result invalid_body 2
 ok "경로 없는 응답이 ID를 전진시키면 거부"
 
@@ -277,12 +302,8 @@ done
 printf '진행 중 다운로드가 끝난 뒤 받을 새 펌웨어\n' > "$WORK/replacement.bin"
 SLOW_NEW_SHA="$(sha256sum "$WORK/replacement.bin" | cut -d' ' -f1)"
 mv "$WORK/replacement.bin" "$WORK/root/test-bucket$SLOW_FILE"
-write_purges 2 3 "\"$SLOW_FILE\""
-for _ in $(seq 1 48); do
-    grep -Fq 'GET /api/v1/internal/cdn/purges?after=3 ' "$WORK/origin.log" && break
-    sleep 0.25
-done
-grep -Fq 'GET /api/v1/internal/cdn/purges?after=3 ' "$WORK/origin.log" || fail "같은 after=2로 밀린 퍼지 처리"
+write_purges 12 13 "\"$SLOW_FILE\""
+wait_purge_after 13
 kill -0 "$SLOW_PID" 2>/dev/null || fail "퍼지 처리 전에 느린 다운로드가 완료됨"
 wait "$SLOW_PID" || fail "퍼지 전부터 진행 중이던 다운로드"
 [ "$(sha256sum "$WORK/in-flight.body" | cut -d' ' -f1)" = "$SLOW_SHA" ] || fail "진행 중이던 다운로드는 기존 Origin 파일"

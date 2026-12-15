@@ -112,10 +112,13 @@ function reportPurge(purge, result, removed) {
 
 function readPurges(body, after) {
     const data = body && body.isSuccess === true && body.data;
-    if (!data || !Number.isSafeInteger(data.lastId) || data.lastId < after || !Array.isArray(data.paths)) {
+    if (!data || !Number.isSafeInteger(data.lastId) || data.lastId < 0 || !Array.isArray(data.paths)) {
         return null;
     }
-    if (data.lastId > after && data.paths.length === 0) {
+    if (after === undefined) {
+        return data.paths.length === 0 ? data : null;
+    }
+    if (data.lastId < after || (data.lastId > after && data.paths.length === 0)) {
         return null;
     }
     const validPaths = data.paths.every(function (path) {
@@ -131,6 +134,10 @@ function currentCacheKey(path) {
 
 function cacheKey(r) {
     return currentCacheKey(r.variables.edge_path);
+}
+
+function cacheUnready() {
+    return ngx.shared.purge.has(LAST_PURGE_ID_KEY) ? '0' : '1';
 }
 
 function removeCachedFile(cacheKey) {
@@ -165,12 +172,14 @@ function updateCacheGeneration(path, generation) {
 async function syncPurges() {
     const purge = ngx.shared.purge;
     const url = process.env.EDGE_PURGE_URL;
-    // 컨테이너만 재시작하면 emptyDir 캐시는 남고 공유 메모리는 사라져 보관 중인 기록부터 다시 받는다.
-    const after = Number(purge.get(LAST_PURGE_ID_KEY) || '0');
+    // 새 캐시 세대는 비어 있으므로 서버에서 시작 위치만 받는다. 그 전에는 캐시를 사용하지 않는다.
+    const lastId = purge.get(LAST_PURGE_ID_KEY);
+    const after = lastId === undefined ? undefined : Number(lastId);
     const separator = url.includes('?') ? '&' : '?';
+    const requestUrl = after === undefined ? url : url + separator + 'after=' + after;
     let response;
     try {
-        response = await ngx.fetch(url + separator + 'after=' + after, {
+        response = await ngx.fetch(requestUrl, {
             headers: { 'X-Cdn-Token': process.env.CDN_EDGE_TOKEN }
         });
     } catch (e) {
@@ -223,4 +232,4 @@ async function syncPurges() {
     reportPurge(purge, 'ok', removed);
 }
 
-export default { syncBlocklist, blocked, cacheKey, syncPurges };
+export default { syncBlocklist, blocked, cacheKey, cacheUnready, syncPurges };
