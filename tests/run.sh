@@ -15,6 +15,7 @@ OLD_KID=v0
 OLD_SECRET="old-url-signing-secret-0123456789abcdef"
 EDGE_TOKEN="test-cdn-edge-token-0123456789abcdef"
 FILE=/firmware/MODEL-A/1.0.0/firmware.bin
+SLOW_FILE=/firmware/SLOW/1.0.0/firmware.bin
 PASS=0
 
 cleanup() {
@@ -48,12 +49,15 @@ write_blocklist() { # write_blocklist <version> <"경로","경로">
         "$1" "$2" > "$WORK/blocklist.json"
 }
 write_blocklist 1 ""
-write_purges() { # write_purges <lastId> <"경로","경로">
+write_purges() { # write_purges <after> <lastId> <"경로","경로">
     printf '{"isSuccess":true,"code":"OK","message":"ok","data":{"lastId":%s,"paths":[%s]},"error":null}' \
-        "$1" "$2" > "$WORK/purges.next.json"
-    mv "$WORK/purges.next.json" "$WORK/purges.json"
+        "$2" "$3" > "$WORK/purges.next.json"
+    mv "$WORK/purges.next.json" "$WORK/purges-$1.json"
 }
-write_purges 0 ""
+write_purges 0 0 ""
+write_purges 1 1 ""
+write_purges 2 2 ""
+write_purges 3 3 ""
 cat > "$WORK/origin.conf" <<'EOF'
 server {
     listen 443 ssl;
@@ -68,11 +72,12 @@ server {
     }
     location = /api/v1/internal/cdn/purges {
         if ($http_x_cdn_token != "test-cdn-edge-token-0123456789abcdef") { return 401; }
+        if (-f /work/purges.unavailable) { return 503; }
+        if ($arg_after !~ "^[0-3]$") { return 400; }
         default_type application/json;
-        if ($arg_after = 1) { return 200 '{"isSuccess":true,"data":{"lastId":1,"paths":[]}}'; }
-        if ($arg_after != 0) { return 400; }
-        alias /work/purges.json;
+        alias /work/purges-$arg_after.json;
     }
+    location = /test-bucket/firmware/SLOW/1.0.0/firmware.bin { limit_rate 24k; }
     location / { error_page 404 =403 /403; }
     location = /403 { internal; return 403; }
 }
@@ -118,6 +123,33 @@ wait_status() { # wait_status <기대 코드> <url>  (차단 목록은 5초마�
     return 1
 }
 header() { curl -s -D - -o /dev/null "${@:2}" | tr -d '\r' | sed -n "s/^$1: //Ip" | head -n 1; }
+
+wait_purge_result() {
+    local logs count
+    for _ in $(seq 1 24); do
+        logs="$(docker logs "$RUN-edge" 2>&1)"
+        count="$(grep -Fc "\"event\":\"purge_sync\",\"edge_id\":\"edge-seoul\",\"result\":\"$1\"" <<<"$logs" || true)"
+        [ "$count" -ge "${2:-1}" ] && return 0
+        sleep 0.5
+    done
+    fail "퍼지 동기화 결과 $1 확인"
+}
+
+check_purged_download() { # check_purged_download <url> <새 파일 sha256>
+    # 폴링 중 첫 MISS의 헤더와 본문을 같은 응답에서 확인한다. 주기 5초에 실행 여유 1초를 둔다.
+    local cache_status got
+    for _ in $(seq 1 24); do
+        curl -fs -D "$WORK/purge.headers" -o "$WORK/purge.body" "$1" || fail "퍼지 후 다운로드 요청"
+        cache_status="$(tr -d '\r' < "$WORK/purge.headers" | sed -n 's/^X-Cache-Status: //Ip')"
+        if [ "$cache_status" = MISS ]; then
+            got="$(sha256sum "$WORK/purge.body" | cut -d' ' -f1)"
+            [ "$got" = "$2" ] || fail "퍼지 후 Origin의 새 파일"
+            return 0
+        fi
+        sleep 0.25
+    done
+    fail "퍼지 후 MISS"
+}
 
 FUTURE=$(( $(date +%s) + 3600 ))
 
@@ -197,20 +229,66 @@ ok "목록에서 빠지면 다시 200"
 printf '새 펌웨어\n' > "$WORK/replacement.bin"
 PURGE_SHA="$(sha256sum "$WORK/replacement.bin" | cut -d' ' -f1)"
 mv "$WORK/replacement.bin" "$WORK/root/test-bucket$FILE"
-write_purges 1 "\"$FILE\""
-
-# 폴링 중 첫 MISS의 헤더와 본문을 같은 응답에서 확인한다. 주기 5초에 실행 여유 1초를 둔다.
-CACHE_STATUS=""
-for _ in $(seq 1 24); do
-    curl -fs -D "$WORK/purge.headers" -o "$WORK/purge.body" "$U" || fail "퍼지 후 다운로드 요청"
-    CACHE_STATUS="$(tr -d '\r' < "$WORK/purge.headers" | sed -n 's/^X-Cache-Status: //Ip')"
-    [ "$CACHE_STATUS" = MISS ] && break
-    sleep 0.25
-done
-[ "$CACHE_STATUS" = MISS ] || fail "퍼지 후 MISS"
-[ "$(sha256sum "$WORK/purge.body" | cut -d' ' -f1)" = "$PURGE_SHA" ] || fail "퍼지 후 Origin의 새 파일"
+write_purges 0 1 "\"$FILE\""
+check_purged_download "$U" "$PURGE_SHA"
 [ "$(header X-Cache-Status "$U3")" = HIT ] || fail "퍼지 목록에 없는 파일은 HIT"
 ok "퍼지 후 MISS, Origin의 새 파일, 다른 캐시 HIT"
+
+FILE2_SHA="$(sha256sum "$WORK/root/test-bucket$FILE2" | cut -d' ' -f1)"
+printf '복구 후 펌웨어\n' > "$WORK/replacement.bin"
+RECOVERED_SHA="$(sha256sum "$WORK/replacement.bin" | cut -d' ' -f1)"
+mv "$WORK/replacement.bin" "$WORK/root/test-bucket$FILE2"
+touch "$WORK/purges.unavailable"
+wait_purge_result http_503
+[ "$(header X-Cache-Status "$U3")" = HIT ] || fail "퍼지 API 503 중 캐시 HIT"
+[ "$(curl -fs "$U3" | sha256sum | cut -d' ' -f1)" = "$FILE2_SHA" ] || fail "퍼지 API 503 중 다운로드"
+ok "퍼지 API 503 중에도 기존 파일 다운로드"
+
+printf 'not json\n' > "$WORK/purges.next.json"
+mv "$WORK/purges.next.json" "$WORK/purges-1.json"
+rm "$WORK/purges.unavailable"
+wait_purge_result invalid_body
+[ "$(header X-Cache-Status "$U3")" = HIT ] || fail "잘못된 퍼지 JSON을 받은 뒤 캐시 HIT"
+[ "$(curl -fs "$U3" | sha256sum | cut -d' ' -f1)" = "$FILE2_SHA" ] || fail "잘못된 퍼지 JSON을 받은 뒤 다운로드"
+ok "잘못된 퍼지 JSON을 받은 뒤에도 기존 파일 다운로드"
+
+# 밀린 경로는 after=1 요청에만 내려준다. 실패 중 ID가 바뀌었으면 기존 캐시가 남는다.
+write_purges 1 2 "\"$FILE2\""
+check_purged_download "$U3" "$RECOVERED_SHA"
+ok "복구 후 같은 after로 밀린 퍼지 재시도, 새 파일 다운로드"
+
+# 경로가 비었는데 ID가 전진하는 응답도 처리 위치를 바꾸면 안 된다.
+write_purges 2 3 ""
+wait_purge_result invalid_body 2
+ok "경로 없는 응답이 ID를 전진시키면 거부"
+
+# 퍼지 직전에 열린 Origin 파일이 퍼지 이후에 전송을 끝내도 새 요청은 옛 캐시 키를 쓰지 않는다.
+mkdir -p "$WORK/root/test-bucket$(dirname "$SLOW_FILE")"
+head -c 524288 /dev/urandom > "$WORK/root/test-bucket$SLOW_FILE"
+SLOW_SHA="$(sha256sum "$WORK/root/test-bucket$SLOW_FILE" | cut -d' ' -f1)"
+SLOW_URL="$(url seoul "$SLOW_FILE" "$FUTURE")"
+curl -fsN --max-time 45 "$SLOW_URL" -o "$WORK/in-flight.body" &
+SLOW_PID=$!
+for _ in $(seq 1 40); do
+    [ -s "$WORK/in-flight.body" ] && break
+    sleep 0.25
+done
+[ -s "$WORK/in-flight.body" ] || fail "퍼지 전 Origin 다운로드 시작"
+printf '진행 중 다운로드가 끝난 뒤 받을 새 펌웨어\n' > "$WORK/replacement.bin"
+SLOW_NEW_SHA="$(sha256sum "$WORK/replacement.bin" | cut -d' ' -f1)"
+mv "$WORK/replacement.bin" "$WORK/root/test-bucket$SLOW_FILE"
+write_purges 2 3 "\"$SLOW_FILE\""
+for _ in $(seq 1 48); do
+    grep -Fq 'GET /api/v1/internal/cdn/purges?after=3 ' "$WORK/origin.log" && break
+    sleep 0.25
+done
+grep -Fq 'GET /api/v1/internal/cdn/purges?after=3 ' "$WORK/origin.log" || fail "같은 after=2로 밀린 퍼지 처리"
+kill -0 "$SLOW_PID" 2>/dev/null || fail "퍼지 처리 전에 느린 다운로드가 완료됨"
+wait "$SLOW_PID" || fail "퍼지 전부터 진행 중이던 다운로드"
+[ "$(sha256sum "$WORK/in-flight.body" | cut -d' ' -f1)" = "$SLOW_SHA" ] || fail "진행 중이던 다운로드는 기존 Origin 파일"
+check_purged_download "$SLOW_URL" "$SLOW_NEW_SHA"
+[ "$(header X-Cache-Status "$SLOW_URL")" = HIT ] || fail "새 세대에 저장한 캐시 HIT"
+ok "늦게 저장된 이전 Origin 응답을 건너뛰고 새 파일을 캐시"
 
 # grep -q가 먼저 끝나면 앞 명령이 SIGPIPE로 실패하므로(pipefail) 로그를 먼저 받아 둔다
 LOG="$(docker logs "$RUN-edge" 2>&1)"

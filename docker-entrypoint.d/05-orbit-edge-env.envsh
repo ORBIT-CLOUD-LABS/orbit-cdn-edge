@@ -62,6 +62,9 @@ orbit_match "${EDGE_BLOCKLIST_URL:-}" '^https://[A-Za-z0-9.-]+(:[0-9]+)?/[^[:spa
     || orbit_fail "EDGE_BLOCKLIST_URL이 없거나 https:// 주소가 아닙니다"
 orbit_match "${EDGE_PURGE_URL:-}" '^https://[A-Za-z0-9.-]+(:[0-9]+)?/[^[:space:]#]*$' \
     || orbit_fail "EDGE_PURGE_URL이 없거나 https:// 주소가 아닙니다"
+# 컨테이너가 재시작되어 공유 메모리가 비어도 emptyDir의 이전 캐시 키를 재사용하지 않는다.
+read -r EDGE_CACHE_EPOCH < /proc/sys/kernel/random/uuid || orbit_fail "캐시 세대를 초기화할 수 없습니다"
+export EDGE_CACHE_EPOCH
 [ "${#CDN_EDGE_TOKEN}" -ge 32 ] || orbit_fail "CDN_EDGE_TOKEN이 없거나 32자보다 짧습니다"
 [ -r "$EDGE_BLOCKLIST_CA_FILE" ] || orbit_fail "EDGE_BLOCKLIST_CA_FILE을 읽을 수 없습니다"
 orbit_match "${EDGE_RESOLVER:-}" '^[0-9.]+$' || orbit_fail "EDGE_RESOLVER가 없거나 IPv4 주소가 아닙니다"

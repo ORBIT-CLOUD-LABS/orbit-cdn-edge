@@ -11,6 +11,8 @@ const dict = ngx.shared.blocklist;
 const PATH_KEY = 'path:';
 const LAST_RESULT_KEY = 'meta:last_result';
 const LAST_PURGE_ID_KEY = 'meta:last_id';
+const CACHE_GENERATION_KEY = 'meta:generation';
+const DEFAULT_GENERATION_KEY = 'meta:default_generation';
 const MAX_KEYS = 100000;
 const FIRMWARE_CACHE_PATH = '/var/cache/nginx/firmware';
 
@@ -113,15 +115,27 @@ function readPurges(body, after) {
     if (!data || !Number.isSafeInteger(data.lastId) || data.lastId < after || !Array.isArray(data.paths)) {
         return null;
     }
+    if (data.lastId > after && data.paths.length === 0) {
+        return null;
+    }
     const validPaths = data.paths.every(function (path) {
         return typeof path === 'string' && path.startsWith('/firmware/') && path.length > '/firmware/'.length;
     });
     return validPaths ? data : null;
 }
 
-function removeCachedFile(path) {
-    const key = crypto.createHash('md5').update(path).digest('hex');
-    // proxy_cache_key $edge_path, levels=1:2 (nginx/templates/edge.conf.template)
+function currentCacheKey(path) {
+    const generation = ngx.shared.cache_generations.get(path) || ngx.shared.purge.get(DEFAULT_GENERATION_KEY) || '0';
+    return process.env.EDGE_CACHE_EPOCH + ':' + generation + ':' + path;
+}
+
+function cacheKey(r) {
+    return currentCacheKey(r.variables.edge_path);
+}
+
+function removeCachedFile(cacheKey) {
+    const key = crypto.createHash('md5').update(cacheKey).digest('hex');
+    // levels=1:2 (nginx/templates/edge.conf.template)
     const file = FIRMWARE_CACHE_PATH + '/' + key.slice(-1) + '/' + key.slice(-3, -1) + '/' + key;
     try {
         fs.unlinkSync(file);
@@ -134,11 +148,25 @@ function removeCachedFile(path) {
     }
 }
 
+function updateCacheGeneration(path, generation) {
+    const generations = ngx.shared.cache_generations;
+    try {
+        generations.set(path, generation);
+    } catch (e) {
+        if (e.name !== 'SharedMemoryError') {
+            throw e;
+        }
+        // 공간이 다 차면 전체 기본 세대를 바꾼 뒤 경로별 상태를 비운다. 옛 키로 돌아가지 않는다.
+        ngx.shared.purge.set(DEFAULT_GENERATION_KEY, String(generation));
+        generations.clear();
+    }
+}
+
 async function syncPurges() {
     const purge = ngx.shared.purge;
+    const url = process.env.EDGE_PURGE_URL;
     // 컨테이너만 재시작하면 emptyDir 캐시는 남고 공유 메모리는 사라져 보관 중인 기록부터 다시 받는다.
     const after = Number(purge.get(LAST_PURGE_ID_KEY) || '0');
-    const url = process.env.EDGE_PURGE_URL;
     const separator = url.includes('?') ? '&' : '?';
     let response;
     try {
@@ -167,16 +195,26 @@ async function syncPurges() {
     let removed = 0;
     try {
         // 서버는 같은 lastId로도 경로를 내려줄 수 있으므로 매번 처리한다.
-        list.paths.forEach(function (path) {
-            if (removeCachedFile(path)) {
-                removed++;
+        if (list.paths.length > 0) {
+            const generation = Number(purge.get(CACHE_GENERATION_KEY) || '0') + 1;
+            purge.set(CACHE_GENERATION_KEY, String(generation));
+            for (let i = 0; i < list.paths.length; i++) {
+                const path = list.paths[i];
+                const previousKey = currentCacheKey(path);
+                // 진행 중인 Origin 요청은 이전 키를 쓴다. 새 요청은 아래에서 바꾼 키로만 조회한다.
+                let deleted;
+                try {
+                    deleted = removeCachedFile(previousKey);
+                } catch (e) {
+                    reportPurge(purge, 'unlink_failed', removed);
+                    return;
+                }
+                updateCacheGeneration(path, generation);
+                if (deleted) {
+                    removed++;
+                }
             }
-        });
-    } catch (e) {
-        reportPurge(purge, 'unlink_failed', removed);
-        return;
-    }
-    try {
+        }
         purge.set(LAST_PURGE_ID_KEY, String(list.lastId));
     } catch (e) {
         reportPurge(purge, 'store_failed', removed);
@@ -185,4 +223,4 @@ async function syncPurges() {
     reportPurge(purge, 'ok', removed);
 }
 
-export default { syncBlocklist, blocked, syncPurges };
+export default { syncBlocklist, blocked, cacheKey, syncPurges };
