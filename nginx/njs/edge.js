@@ -167,9 +167,11 @@ async function syncPurges() {
     let removed = 0;
     try {
         // 서버는 같은 lastId로도 경로를 내려줄 수 있으므로 매번 처리한다.
-        for (const path of list.paths) {
-            removed += Number(removeCachedFile(path));
-        }
+        list.paths.forEach(function (path) {
+            if (removeCachedFile(path)) {
+                removed++;
+            }
+        });
     } catch (e) {
         reportPurge(purge, 'unlink_failed', removed);
         return;

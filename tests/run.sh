@@ -42,12 +42,18 @@ openssl x509 -req -in "$WORK/origin.csr" -CA "$WORK/ca.crt" -CAkey "$WORK/ca.key
 mkdir -p "$WORK/root/test-bucket$(dirname "$FILE")"
 head -c 3145728 /dev/urandom > "$WORK/root/test-bucket$FILE"
 WANT_SHA="$(sha256sum "$WORK/root/test-bucket$FILE" | cut -d' ' -f1)"
-# 가짜 서버(ota) 차단 목록도 같은 컨테이너가 준다. 토큰이 맞을 때만 /work/blocklist.json을 준다
+# 가짜 서버(ota)도 같은 컨테이너가 맡는다. 내부 API 두 곳 모두 토큰을 검사한다.
 write_blocklist() { # write_blocklist <version> <"경로","경로">
     printf '{"isSuccess":true,"code":"OK","message":"ok","data":{"version":%s,"blockedPaths":[%s]},"error":null}' \
         "$1" "$2" > "$WORK/blocklist.json"
 }
 write_blocklist 1 ""
+write_purges() { # write_purges <lastId> <"경로","경로">
+    printf '{"isSuccess":true,"code":"OK","message":"ok","data":{"lastId":%s,"paths":[%s]},"error":null}' \
+        "$1" "$2" > "$WORK/purges.next.json"
+    mv "$WORK/purges.next.json" "$WORK/purges.json"
+}
+write_purges 0 ""
 cat > "$WORK/origin.conf" <<'EOF'
 server {
     listen 443 ssl;
@@ -59,6 +65,13 @@ server {
         if ($http_x_cdn_token != "test-cdn-edge-token-0123456789abcdef") { return 401; }
         default_type application/json;
         alias /work/blocklist.json;
+    }
+    location = /api/v1/internal/cdn/purges {
+        if ($http_x_cdn_token != "test-cdn-edge-token-0123456789abcdef") { return 401; }
+        default_type application/json;
+        if ($arg_after = 1) { return 200 '{"isSuccess":true,"data":{"lastId":1,"paths":[]}}'; }
+        if ($arg_after != 0) { return 400; }
+        alias /work/purges.json;
     }
     location / { error_page 404 =403 /403; }
     location = /403 { internal; return 403; }
@@ -78,9 +91,10 @@ docker run -d --name "$RUN-edge" --network "$NET" -p 127.0.0.1::8080 \
     -e CDN_URL_SIGNING_KEY_ID="$KID" -e CDN_URL_SIGNING_SECRET="$SECRET" \
     -e CDN_URL_SIGNING_PREVIOUS_KEY_ID="$OLD_KID" -e CDN_URL_SIGNING_PREVIOUS_SECRET="$OLD_SECRET" \
     -e EDGE_BLOCKLIST_URL=https://origin.test/api/v1/internal/cdn/blocklist -e EDGE_BLOCKLIST_CA_FILE=/work/ca.crt \
+    -e EDGE_PURGE_URL=https://origin.test/api/v1/internal/cdn/purges \
     -e CDN_EDGE_TOKEN="$EDGE_TOKEN" \
     "$IMAGE" > /dev/null
-PORT="$(docker port "$RUN-edge" 8080 | head -n 1 | sed 's/.*://')"
+PORT="$(docker port "$RUN-edge" 8080 | head -n 1 | sed 's/.*://')" || fail "Edge 포트 확인"
 BASE="http://127.0.0.1:$PORT"
 for _ in $(seq 1 30); do
     curl -fs "$BASE/seoul/healthz" > /dev/null 2>&1 && break
@@ -179,6 +193,25 @@ write_blocklist 3 ""
 wait_status 200 "$U" || fail "목록에서 빠지면 다시 200"
 ok "목록에서 빠지면 다시 200"
 
+[ "$(header X-Cache-Status "$U")" = HIT ] || fail "퍼지 전 기존 파일 HIT"
+printf '새 펌웨어\n' > "$WORK/replacement.bin"
+PURGE_SHA="$(sha256sum "$WORK/replacement.bin" | cut -d' ' -f1)"
+mv "$WORK/replacement.bin" "$WORK/root/test-bucket$FILE"
+write_purges 1 "\"$FILE\""
+
+# 폴링 중 첫 MISS의 헤더와 본문을 같은 응답에서 확인한다. 주기 5초에 실행 여유 1초를 둔다.
+CACHE_STATUS=""
+for _ in $(seq 1 24); do
+    curl -fs -D "$WORK/purge.headers" -o "$WORK/purge.body" "$U" || fail "퍼지 후 다운로드 요청"
+    CACHE_STATUS="$(tr -d '\r' < "$WORK/purge.headers" | sed -n 's/^X-Cache-Status: //Ip')"
+    [ "$CACHE_STATUS" = MISS ] && break
+    sleep 0.25
+done
+[ "$CACHE_STATUS" = MISS ] || fail "퍼지 후 MISS"
+[ "$(sha256sum "$WORK/purge.body" | cut -d' ' -f1)" = "$PURGE_SHA" ] || fail "퍼지 후 Origin의 새 파일"
+[ "$(header X-Cache-Status "$U3")" = HIT ] || fail "퍼지 목록에 없는 파일은 HIT"
+ok "퍼지 후 MISS, Origin의 새 파일, 다른 캐시 HIT"
+
 # grep -q가 먼저 끝나면 앞 명령이 SIGPIPE로 실패하므로(pipefail) 로그를 먼저 받아 둔다
 LOG="$(docker logs "$RUN-edge" 2>&1)"
 grep -q '"status":410,"reason":"expired"' <<<"$LOG" || fail "로그 reason"
@@ -206,12 +239,21 @@ ok "stub_status는 파드 안에서만"
 starts() {
     docker run --rm --network "$NET" -e EDGE_ID=edge-seoul -e EDGE_PATH=seoul -e ORIGIN_ENDPOINT=https://origin.test \
         -e ORIGIN_BUCKET=test-bucket \
-        -e EDGE_BLOCKLIST_URL=https://origin.test/api/v1/internal/cdn/blocklist -e CDN_URL_SIGNING_KEY_ID="$KID" "$@" \
+        -e EDGE_BLOCKLIST_URL=https://origin.test/api/v1/internal/cdn/blocklist \
+        -e EDGE_PURGE_URL=https://origin.test/api/v1/internal/cdn/purges -e CDN_URL_SIGNING_KEY_ID="$KID" "$@" \
         "$IMAGE" nginx -t > /dev/null 2>&1
 }
 starts -e CDN_URL_SIGNING_SECRET="$SECRET" -e CDN_EDGE_TOKEN="$EDGE_TOKEN" || fail "맞는 값으로 뜨지 않음"
 if starts -e CDN_URL_SIGNING_SECRET=short -e CDN_EDGE_TOKEN="$EDGE_TOKEN"; then fail "짧은 비밀값으로 뜸"; fi
 if starts -e CDN_URL_SIGNING_SECRET="$SECRET"; then fail "Edge 토큰 없이 뜸"; fi
 ok "짧은 비밀값이나 Edge 토큰이 없으면 뜨지 않음"
+if starts -e CDN_URL_SIGNING_SECRET="$SECRET" -e CDN_EDGE_TOKEN="$EDGE_TOKEN" -e EDGE_PURGE_URL=; then
+    fail "퍼지 URL 없이 뜸"
+fi
+if starts -e CDN_URL_SIGNING_SECRET="$SECRET" -e CDN_EDGE_TOKEN="$EDGE_TOKEN" \
+    -e EDGE_PURGE_URL=http://origin.test/api/v1/internal/cdn/purges; then
+    fail "HTTP 퍼지 URL로 뜸"
+fi
+ok "퍼지 URL이 없거나 HTTPS가 아니면 뜨지 않음"
 
-echo "통과 $PASS개"
+echo "통과 ${PASS}개"

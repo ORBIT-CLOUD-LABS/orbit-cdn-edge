@@ -18,7 +18,7 @@ map $request_uri $edge_origin_uri {
 proxy_cache_path /var/cache/nginx/firmware levels=1:2 keys_zone=firmware:32m
                  max_size=${CACHE_MAX_SIZE} inactive=${CACHE_INACTIVE} use_temp_path=off;
 
-# njs가 서버(ota)에서 차단 목록을 받을 때 쓴다. 기본값은 Pod의 /etc/resolv.conf 첫 nameserver
+# njs가 서버(ota)에서 차단·퍼지 목록을 받을 때 쓴다. 기본값은 Pod의 /etc/resolv.conf 첫 nameserver
 resolver ${EDGE_RESOLVER} valid=30s ipv6=off;
 js_fetch_trusted_certificate ${EDGE_BLOCKLIST_CA_FILE};
 js_fetch_timeout 3s;
@@ -148,5 +148,11 @@ server {
     # 서버에서 차단 목록을 5초마다 받는다. 요청으로 부르는 곳이 아니라 worker 하나가 주기적으로 실행한다
     location @blocklist_sync {
         js_periodic edge.syncBlocklist interval=5s;
+    }
+
+    location @purge_sync {
+        # 서버는 퍼지 경로를 한 번에 최대 1,000건 돌려준다.
+        js_fetch_max_response_buffer_size 4m;
+        js_periodic edge.syncPurges interval=5s;
     }
 }
