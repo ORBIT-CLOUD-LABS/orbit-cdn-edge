@@ -5,6 +5,8 @@
 set -euo pipefail
 
 IMAGE="${1:-orbit-cdn-edge:test}"
+# 조각 캐시 시험에서 headless Service의 SRV 레코드를 흉내 내는 DNS
+DNS_IMAGE="${DNS_IMAGE:-coredns/coredns:1.12.0}"
 ORIGIN_IMAGE="$(sed -n 's/^FROM \(nginx:[^ ]*\).*/\1/p' "$(dirname "$0")/../Dockerfile")"
 RUN="edge-test-$$"
 NET="$RUN-net"
@@ -17,16 +19,23 @@ EDGE_TOKEN="test-cdn-edge-token-0123456789abcdef"
 FILE=/firmware/MODEL-A/1.0.0/firmware.bin
 BOOT_FILE=/firmware/BOOT/1.0.0/firmware.bin
 SLOW_FILE=/firmware/SLOW/1.0.0/firmware.bin
+MULTI_FILE=/firmware/MULTI/1.0.0/firmware.bin
+SLICE_BYTES=10485760
 PASS=0
 
 cleanup() {
-    docker rm -f "$RUN-edge" "$RUN-origin" > /dev/null 2>&1 || true
+    docker rm -f "$RUN-edge" "$RUN-origin" "$RUN-dns" "$RUN-peer-1" "$RUN-peer-2" "$RUN-peer-3" > /dev/null 2>&1 || true
     docker network rm "$NET" > /dev/null 2>&1 || true
     rm -rf "$WORK"
 }
 trap cleanup EXIT
 
-fail() { echo "FAIL: $*" >&2; echo "--- edge log ---" >&2; docker logs "$RUN-edge" 2>&1 | tail -n 30 >&2 || true; exit 1; }
+fail() { echo "FAIL: $*" >&2; echo "--- edge log ---" >&2; docker logs "$RUN-edge" 2>&1 | tail -n 30 >&2 || true
+    for i in 1 2 3; do
+        docker inspect "$RUN-peer-$i" > /dev/null 2>&1 || continue
+        echo "--- peer-$i log ---" >&2; docker logs "$RUN-peer-$i" 2>&1 | grep -v '"block":"' | tail -n 30 >&2 || true
+    done
+    exit 1; }
 ok() { PASS=$((PASS + 1)); echo "ok - $*"; }
 
 if ! docker image inspect "$IMAGE" > /dev/null 2>&1; then
@@ -62,6 +71,7 @@ write_purges 10 10 ""
 write_purges 11 11 ""
 write_purges 12 12 ""
 write_purges 13 13 ""
+write_purges 14 14 ""
 touch "$WORK/purges.unavailable"
 cat > "$WORK/origin.conf" <<'EOF'
 server {
@@ -78,7 +88,7 @@ server {
     location = /api/v1/internal/cdn/purges {
         if ($http_x_cdn_token != "test-cdn-edge-token-0123456789abcdef") { return 401; }
         if (-f /work/purges.unavailable) { return 503; }
-        if ($arg_after !~ "^(1[0-3])?$") { return 400; }
+        if ($arg_after !~ "^(1[0-4])?$") { return 400; }
         default_type application/json;
         alias /work/purges-$arg_after.json;
     }
@@ -334,6 +344,160 @@ ok "로그 path는 요청 경로 (200 MISS·HIT, 403, 404), /__origin 없음"
 [ "$(status "$BASE/stub_status")" = 404 ] || fail "stub_status 밖에서 404"
 ok "stub_status는 파드 안에서만"
 
+# 조각 캐시: 같은 Edge의 파드 3개가 한 이름으로 서로를 찾는다.
+# 쿠버네티스의 headless Service처럼 SRV 레코드(_peer._tcp.<이름>)와 파드마다 다른 이름을 주는 DNS를 띄운다
+mkdir -p "$WORK/root/test-bucket$(dirname "$MULTI_FILE")" "$WORK/dns"
+head -c 26214400 /dev/urandom > "$WORK/root/test-bucket$MULTI_FILE"
+MULTI_SHA="$(sha256sum "$WORK/root/test-bucket$MULTI_FILE" | cut -d' ' -f1)"
+MULTI_SLICES=3
+cat > "$WORK/dns/Corefile" <<'EOF'
+edge-peers.test {
+    file /dns/zone {
+        reload 1s
+    }
+    errors
+}
+EOF
+write_zone() { # write_zone <serial> [파드 IP...]
+    local serial="$1" ip
+    shift
+    {
+        echo "\$ORIGIN edge-peers.test."
+        echo "@ 1 IN SOA ns admin $serial 60 60 60 1"
+        echo "@ 1 IN NS ns"
+        echo "ns 1 IN A 127.0.0.1"
+        for ip in "$@"; do
+            echo "_peer._tcp 1 IN SRV 0 0 8082 ${ip//./-}"
+            echo "${ip//./-} 1 IN A $ip"
+        done
+    } > "$WORK/dns/zone.new"
+    mv "$WORK/dns/zone.new" "$WORK/dns/zone"
+}
+write_zone 1
+chmod -R a+rX "$WORK/root" "$WORK/dns"
+docker run -d --name "$RUN-dns" --network "$NET" -v "$WORK/dns:/dns:ro" "$DNS_IMAGE" -conf /dns/Corefile > /dev/null
+DNS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$RUN-dns")"
+for i in 1 2 3; do
+    docker run -d --name "$RUN-peer-$i" --hostname "peer-$i" --network "$NET" --dns "$DNS_IP" \
+        -p 127.0.0.1::8080 \
+        --read-only --tmpfs /tmp --tmpfs /etc/nginx/conf.d:uid=101 --tmpfs /var/cache/nginx:uid=101 \
+        -e EDGE_ID=edge-seoul -e EDGE_PATH=seoul -e EDGE_PEER_HOST=edge-peers.test -e SLICE_SIZE=10m \
+        -e ORIGIN_ENDPOINT=https://origin.test -e ORIGIN_BUCKET=test-bucket -e ORIGIN_CA_FILE=/work/ca.crt -v "$WORK/ca.crt:/work/ca.crt:ro" \
+        -e CDN_URL_SIGNING_KEY_ID="$KID" -e CDN_URL_SIGNING_SECRET="$SECRET" \
+        -e EDGE_BLOCKLIST_URL=https://origin.test/api/v1/internal/cdn/blocklist -e EDGE_BLOCKLIST_CA_FILE=/work/ca.crt \
+        -e EDGE_PURGE_URL=https://origin.test/api/v1/internal/cdn/purges \
+        -e CDN_EDGE_TOKEN="$EDGE_TOKEN" \
+        "$IMAGE" > /dev/null
+done
+peer_base() { echo "http://127.0.0.1:$(docker port "$RUN-peer-$1" 8080 | head -n 1 | sed 's/.*://')"; }
+peer_ip() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$RUN-peer-$1"; }
+peer_url() { # peer_url <파드 번호> <path>
+    echo "$(peer_base "$1")/seoul$2?md5=$(sign "$2" "$FUTURE" "$SECRET")&expires=$FUTURE&kid=$KID"
+}
+peer_log() { docker logs "$RUN-peer-$1" 2>&1; }
+# 조각 캐시 블록이 Origin에서 받아 온 조각 수 (파드 하나)
+peer_misses() { peer_log "$1" | grep -c "\"block\":\"peer\".*\"path\":\"$2\".*\"cache\":\"MISS\"" || true; }
+# 파드마다 시작 퍼지 ID를 받을 때까지 기다린다 (그 전에는 캐시를 쓰지 않음)
+for i in 1 2 3; do
+    for _ in $(seq 1 60); do
+        [ "$(peer_log "$i" | grep -c '"event":"purge_sync".*"result":"ok"')" -ge 1 ] && break
+        sleep 0.5
+    done
+    [ "$(status "$(peer_base "$i")/seoul/healthz")" = 200 ] || fail "조각 캐시 파드 $i healthz"
+done
+
+# 아직 DNS에 파드가 없다 (막 뜬 파드는 Ready 전이라 Service에 없음). 이때는 자기 조각 캐시 블록으로 받는다
+[ "$(header X-Cache-Pod "$(peer_url 1 "$FILE")")" = peer-1 ] || fail "다른 파드를 찾기 전에는 자기 캐시로 응답"
+[ "$(status "$(peer_url 1 "$FILE")")" = 200 ] || fail "다른 파드를 찾기 전 다운로드"
+ok "다른 파드를 찾기 전에는 자기 조각 캐시로 응답"
+
+write_zone 2 "$(peer_ip 1)" "$(peer_ip 2)" "$(peer_ip 3)"
+# nginx는 "없는 이름" 응답을 resolver valid(30초) 동안 기억하므로 그만큼 기다린다
+for i in 1 2 3; do
+    for _ in $(seq 1 180); do
+        grep -q '"event":"peer_probe".*"result":"ok"' <<<"$(peer_log "$i")" && break
+        sleep 0.5
+    done
+    grep -q '"event":"peer_probe".*"result":"ok"' <<<"$(peer_log "$i")" || fail "파드 $i가 다른 파드를 찾음"
+done
+# 세 파드가 모두 같은 파드 목록을 가질 때까지 (DNS 응답을 받은 시점이 파드마다 다르다)
+sleep 3
+
+HITS_BEFORE="$(origin_hits "$MULTI_FILE")"
+got="$(curl -fs "$(peer_url 1 "$MULTI_FILE")" | sha256sum | cut -d' ' -f1)"
+[ "$got" = "$MULTI_SHA" ] || fail "조각으로 나눠 받은 파일 sha256"
+[ "$(( $(origin_hits "$MULTI_FILE") - HITS_BEFORE ))" = "$MULTI_SLICES" ] \
+    || fail "25MB 파일의 Origin 요청이 조각 수와 같음 (지금 $(( $(origin_hits "$MULTI_FILE") - HITS_BEFORE )))"
+ok "25MB 파일을 조각 3개로 받음, sha256 일치, Origin 요청 3번"
+
+for i in 2 3 1; do
+    got="$(curl -fs "$(peer_url "$i" "$MULTI_FILE")" | sha256sum | cut -d' ' -f1)"
+    [ "$got" = "$MULTI_SHA" ] || fail "파드 $i로 받은 파일 sha256"
+done
+[ "$(( $(origin_hits "$MULTI_FILE") - HITS_BEFORE ))" = "$MULTI_SLICES" ] || fail "다른 파드로 받아도 Origin 요청이 늘지 않음"
+total=0
+for i in 1 2 3; do total=$(( total + $(peer_misses "$i" "$MULTI_FILE") )); done
+[ "$total" = "$MULTI_SLICES" ] || fail "조각마다 한 파드만 저장 (MISS 합계 $total)"
+ok "어느 파드로 받아도 sha256 일치, 조각은 담당 파드 한 곳만 Origin에서 받음"
+
+# 조각 경계를 걸친 Range (이어받기). 두 조각에서 잘라 붙인 내용이 원본과 같아야 한다
+RANGE_START=$(( SLICE_BYTES - 10 ))
+want="$(dd if="$WORK/root/test-bucket$MULTI_FILE" bs=1 skip="$RANGE_START" count=20 2> /dev/null | sha256sum | cut -d' ' -f1)"
+curl -s -o "$WORK/range.body" -w '%{http_code}' -H "Range: bytes=$RANGE_START-$(( RANGE_START + 19 ))" "$(peer_url 2 "$MULTI_FILE")" > "$WORK/range.code"
+[ "$(cat "$WORK/range.code")" = 206 ] || fail "조각 경계 Range 206"
+[ "$(sha256sum "$WORK/range.body" | cut -d' ' -f1)" = "$want" ] || fail "조각 경계 Range 내용"
+[ "$(curl -s -o /dev/null -w '%{http_code} %{size_download}' -H "Range: bytes=$(( SLICE_BYTES * 2 ))-" "$(peer_url 3 "$MULTI_FILE")")" = "206 5242880" ] \
+    || fail "마지막 조각부터 끝까지 Range"
+[ "$(( $(origin_hits "$MULTI_FILE") - HITS_BEFORE ))" = "$MULTI_SLICES" ] || fail "Range 요청도 저장된 조각을 씀"
+ok "조각 경계를 걸친 Range 206, 내용 일치, 저장된 조각 사용"
+
+[ -n "$(header X-Cache-Pod "$(peer_url 1 "$MULTI_FILE")")" ] || fail "X-Cache-Pod 응답 머리"
+[ "$(header X-Edge-ID "$(peer_url 1 "$MULTI_FILE")")" = edge-seoul ] || fail "조각 캐시를 거친 응답의 X-Edge-ID"
+[ "$(curl -s -D - -o /dev/null "$(peer_url 1 "$MULTI_FILE")" | grep -ci '^X-Edge-ID:')" = 1 ] || fail "X-Edge-ID는 한 번만"
+PEER_LOG="$(peer_log 1; peer_log 2; peer_log 3)"
+grep -q "\"block\":\"peer\".*\"path\":\"$MULTI_FILE\".*\"slice_range\":\"bytes=10485760-20971519\"" <<<"$PEER_LOG" || fail "로그 slice_range"
+grep -q "\"block\":\"edge\".*\"path\":\"/seoul$MULTI_FILE\".*\"status\":200" <<<"$PEER_LOG" || fail "로그 block edge"
+if grep -q 'md5=' <<<"$PEER_LOG"; then fail "조각 캐시 로그에 서명 쿼리가 남음"; fi
+[ "$(status "$(peer_base 1)$MULTI_FILE")" = 404 ] || fail "8080으로는 조각 캐시 경로가 열리지 않음"
+ok "X-Cache-Pod, X-Edge-ID 한 번, 로그 block·slice_range"
+
+# 파드 하나를 끈다. 그 파드 몫의 조각만 다른 파드가 Origin에서 다시 받는다
+LOST="$(peer_misses 3 "$MULTI_FILE")"
+docker rm -f "$RUN-peer-3" > /dev/null
+got="$(curl -fs --max-time 30 "$(peer_url 1 "$MULTI_FILE")" | sha256sum | cut -d' ' -f1)"
+[ "$got" = "$MULTI_SHA" ] || fail "파드 하나를 끈 뒤 받은 파일 sha256"
+got="$(curl -fs --max-time 30 "$(peer_url 2 "$MULTI_FILE")" | sha256sum | cut -d' ' -f1)"
+[ "$got" = "$MULTI_SHA" ] || fail "파드 하나를 끈 뒤 다른 파드로 받은 파일 sha256"
+[ "$(( $(origin_hits "$MULTI_FILE") - HITS_BEFORE ))" = "$(( MULTI_SLICES + LOST ))" ] \
+    || fail "꺼진 파드 몫($LOST개)만 Origin에서 다시 받음 (지금 $(( $(origin_hits "$MULTI_FILE") - HITS_BEFORE )))"
+ok "파드 하나를 꺼도 다운로드 성공, 그 파드 몫의 조각 ${LOST}개만 Origin에서 다시 받음"
+
+# 퍼지: 남은 두 파드가 모두 목록을 처리한 뒤에는 모든 조각을 Origin에서 새로 받는다
+head -c 26214400 /dev/urandom > "$WORK/replacement.bin"
+MULTI_NEW_SHA="$(sha256sum "$WORK/replacement.bin" | cut -d' ' -f1)"
+chmod a+r "$WORK/replacement.bin"
+mv "$WORK/replacement.bin" "$WORK/root/test-bucket$MULTI_FILE"
+write_purges 13 14 "\"$MULTI_FILE\""
+# 두 파드가 after=14로 묻기 시작했으면 이 퍼지를 처리한 것이다 (파드마다 5초 주기가 어긋나 있다)
+for _ in $(seq 1 60); do
+    done_pods=0
+    for i in 1 2; do
+        grep -q "^$(peer_ip "$i") .*GET /api/v1/internal/cdn/purges?after=14 " "$WORK/origin.log" && done_pods=$(( done_pods + 1 ))
+    done
+    [ "$done_pods" = 2 ] && break
+    sleep 0.5
+done
+[ "$done_pods" = 2 ] || fail "두 파드가 퍼지를 처리함"
+grep -q '"event":"purge_sync".*"result":"ok","removed":2' <<<"$(peer_log 1)" || fail "파드 1이 맡은 조각 파일 2개를 지움"
+HITS_BEFORE="$(origin_hits "$MULTI_FILE")"
+got="$(curl -fs "$(peer_url 1 "$MULTI_FILE")" | sha256sum | cut -d' ' -f1)"
+[ "$got" = "$MULTI_NEW_SHA" ] || fail "퍼지 후 새 파일 sha256"
+[ "$(( $(origin_hits "$MULTI_FILE") - HITS_BEFORE ))" = "$MULTI_SLICES" ] || fail "퍼지 후 모든 조각 MISS"
+got="$(curl -fs "$(peer_url 2 "$MULTI_FILE")" | sha256sum | cut -d' ' -f1)"
+[ "$got" = "$MULTI_NEW_SHA" ] || fail "퍼지 후 다른 파드로 받은 파일 sha256"
+[ "$(( $(origin_hits "$MULTI_FILE") - HITS_BEFORE ))" = "$MULTI_SLICES" ] || fail "퍼지 후 다시 저장된 조각 사용"
+ok "퍼지 후 모든 조각을 Origin에서 새로 받고 조각 파일 삭제"
+
 # 기동 검사 시험: 하나만 틀리게 넣어 그 값 때문에 뜨지 않는지 본다. 먼저 모두 맞는 값으로 뜨는지 확인한다
 starts() {
     docker run --rm --network "$NET" -e EDGE_ID=edge-seoul -e EDGE_PATH=seoul -e ORIGIN_ENDPOINT=https://origin.test \
@@ -354,5 +518,11 @@ if starts -e CDN_URL_SIGNING_SECRET="$SECRET" -e CDN_EDGE_TOKEN="$EDGE_TOKEN" \
     fail "HTTP 퍼지 URL로 뜸"
 fi
 ok "퍼지 URL이 없거나 HTTPS가 아니면 뜨지 않음"
+starts -e CDN_URL_SIGNING_SECRET="$SECRET" -e CDN_EDGE_TOKEN="$EDGE_TOKEN" -e SLICE_SIZE=5m -e EDGE_PEER_HOST=edge-peers.test \
+    || fail "조각 크기와 피어 이름을 준 값으로 뜨지 않음"
+for bad in SLICE_SIZE=10 SLICE_SIZE=512k SLICE_SIZE=0m 'EDGE_PEER_HOST=edge peers' EDGE_PEER_HOST=http://edge-peers; do
+    if starts -e CDN_URL_SIGNING_SECRET="$SECRET" -e CDN_EDGE_TOKEN="$EDGE_TOKEN" -e "$bad"; then fail "$bad 로 뜸"; fi
+done
+ok "조각 크기나 피어 이름 형식이 틀리면 뜨지 않음"
 
 echo "통과 ${PASS}개"
