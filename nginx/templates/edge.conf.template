@@ -9,7 +9,7 @@ map $arg_kid $edge_secret {
     "${CDN_URL_SIGNING_PREVIOUS_KEY_ID}" "${CDN_URL_SIGNING_PREVIOUS_SECRET}";
 }
 
-# Origin에 넘길 경로는 차량이 보낸 인코딩 그대로를 쓴다. 서명 검증과 캐시 키는 디코딩된 경로($edge_path)를 쓴다
+# Origin에는 요청 인코딩을 유지한다. 서명 검증과 캐시 키에는 디코딩된 경로($edge_path)를 쓴다
 map $request_uri $edge_origin_uri {
     default "";
     "~^/${EDGE_PATH}(?<raw>/firmware/[^?]*)" $raw;
@@ -18,7 +18,11 @@ map $request_uri $edge_origin_uri {
 proxy_cache_path /var/cache/nginx/firmware levels=1:2 keys_zone=firmware:32m
                  max_size=${CACHE_MAX_SIZE} inactive=${CACHE_INACTIVE} use_temp_path=off;
 
-# njs가 서버(ota)에서 차단 목록을 받을 때 쓴다. 기본값은 Pod의 /etc/resolv.conf 첫 nameserver
+# 시작 스크립트가 계산한 값을 njs에 넘긴다 (05-orbit-edge-env.envsh). 캐시 키의 epoch는 컨테이너가 뜰 때마다 새 값이다
+js_var $edge_cache_epoch "${EDGE_CACHE_EPOCH}";
+js_var $edge_slice_bytes "${EDGE_SLICE_BYTES}";
+
+# njs가 서버(ota)에서 차단·퍼지 목록을 받을 때 쓴다. 기본값은 Pod의 /etc/resolv.conf 첫 nameserver
 resolver ${EDGE_RESOLVER} valid=30s ipv6=off;
 js_fetch_trusted_certificate ${EDGE_BLOCKLIST_CA_FILE};
 js_fetch_timeout 3s;
@@ -28,6 +32,40 @@ upstream origin {
     keepalive 16;
 }
 
+# 같은 Edge의 파드들(조각 캐시 블록, 8082). 조각마다 경로와 조각 범위로 담당 파드를 고른다.
+# 한 파일의 조각이 파드마다 흩어져 부하는 고르게 나뉘고, 조각은 담당 파드 한 곳에만 저장된다.
+# EDGE_PEER_HOST(headless Service 이름)가 있으면 그 Service의 SRV 레코드(포트 이름 peer)로 파드를 따라가고, 없으면 자기 자신만 쓴다 (05-orbit-edge-env.envsh).
+# A 레코드가 아니라 SRV로 받는 이유: consistent 해시는 server 이름으로 자리를 정한다. A 레코드로 받으면 모든 파드가 한 이름이라
+# 해시가 아니라 돌아가며 고르게 되고, SRV로 받으면 파드마다 이름(<파드 IP>.<Service>)이 달라 어느 파드에서 계산해도 담당이 같다
+upstream edge_peers {
+    zone edge_peers 256k;
+    hash $edge_path$slice_range consistent;
+    server ${EDGE_PEER_SERVER};
+    keepalive 32;
+}
+
+# 다른 파드를 아직 찾지 못했을 때(막 뜬 파드는 Ready가 되어야 DNS에 나온다) 쓰는 자기 조각 캐시 블록
+upstream edge_local {
+    server 127.0.0.1:8082;
+    keepalive 32;
+}
+
+# 접근 로그의 cache. 앞 블록은 캐시하지 않으므로 조각 캐시 블록이 준 값을 적는다
+map $server_port $edge_log_cache {
+    default $upstream_http_x_cache_status;
+    8082 $upstream_cache_status;
+}
+# 접근 로그의 slice_range. 조각 캐시 블록은 요청 하나가 조각 하나라 받은 Range가 곧 조각 범위다.
+# 앞 블록은 요청 하나가 여러 조각이라 비워 둔다 ($slice_range는 응답이 끝나면 다음 조각 값으로 넘어가 있다)
+map $server_port $edge_log_slice {
+    default "";
+    8082 $http_range;
+}
+map $server_port $edge_log_block {
+    default edge;
+    8082 peer;
+}
+
 server {
     listen 8080 default_server;
     server_name _;
@@ -35,6 +73,7 @@ server {
     set $edge_id "${EDGE_ID}";
     set $edge_reason "";
     set $edge_path "";
+    set $edge_cache_pod "";
     # 접근 로그 path. 검증을 통과한 요청은 /__origin으로 내부 이동해 $uri가 바뀌므로, location을 고르기 전(server 단계)에 받아 둔다
     set $edge_log_path $uri;
 
@@ -82,13 +121,83 @@ server {
         rewrite ^ /__origin last;
     }
 
-    # 검증을 통과한 요청만 들어온다. 캐시 키는 앞 경로와 쿼리를 뺀 Origin 경로다
+    # 검증을 통과한 요청만 들어온다. 요청을 조각으로 나눠 조각마다 담당 파드의 조각 캐시 블록(8082)으로 보낸다.
+    # 여기서는 캐시하지 않는다. 첫 조각은 이 요청이, 나머지 조각은 하위 요청이 받아 이어 붙인다
     location = /__origin {
         internal;
 
+        slice ${SLICE_SIZE};
+        proxy_set_header Range $slice_range;
+
+        # 경로만 넘긴다. 서명 쿼리는 여기서 이미 확인했고 캐시 키에도 쓰지 않는다
+        proxy_pass http://$edge_slice_upstream$edge_origin_uri;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $edge_id;
+        proxy_set_header Authorization "";
+        proxy_set_header Cookie "";
+        # 담당 파드가 죽었으면 다음 파드로 넘긴다. 그 파드가 Origin에서 조각을 다시 받는다
+        proxy_connect_timeout 1s;
+        proxy_read_timeout 60s;
+        proxy_next_upstream error timeout;
+        proxy_next_upstream_tries 3;
+        # 조각을 파드 디스크에 한 번 더 쌓지 않는다
+        proxy_max_temp_file_size 0;
+
+        # X-Edge-ID는 이 블록이 붙인다. X-Cache-Status·X-Cache-Pod는 첫 조각을 준 파드의 값이 그대로 나간다
+        proxy_hide_header X-Edge-ID;
+        add_header X-Edge-ID $edge_id always;
+
+        proxy_intercept_errors on;
+        error_page 404 = @origin_not_found;
+    }
+
+    location @origin_not_found {
+        set $edge_reason origin_not_found;
+        default_type text/plain;
+        return 404 "not found\n";
+    }
+
+    location / {
+        return 404;
+    }
+}
+
+# 조각 캐시 블록. 같은 Edge의 파드끼리만 쓴다 (Service·Ingress에 내놓지 않는다). 서명·차단은 앞 블록(8080)이 이미 확인했다.
+# 자기 몫의 조각만 저장하고, 없으면 Origin에 Range로 그 조각만 받아 온다
+server {
+    listen 8082;
+    server_name _;
+
+    set $edge_id "${EDGE_ID}";
+    set $edge_reason "";
+    set $edge_path "";
+    set $edge_cache_pod $hostname;
+    set $edge_log_path $uri;
+
+    # 앞 블록이 다른 파드를 찾았는지 3초마다 확인할 때 부른다 (njs/edge.js probePeers)
+    location = /__ready {
+        access_log off;
+        return 204;
+    }
+
+    location ~ ^/firmware/.+$ {
+        # 캐시 키와 퍼지 세대는 앞 경로를 뗀 경로로 만든다 (njs/edge.js cacheKey)
+        set $edge_path $uri;
+
+        if ($request_method !~ ^(GET|HEAD)$) {
+            return 405;
+        }
+
+        # 요청 범위를 조각 경계에 맞춰 Origin에 보낸다. 앞 블록과 조각 크기가 같아 요청 하나가 조각 하나다
+        slice ${SLICE_SIZE};
+        proxy_set_header Range $slice_range;
+
         proxy_cache firmware;
-        proxy_cache_key $edge_path;
-        proxy_cache_valid 200 ${CACHE_VALID};
+        proxy_cache_key $edge_cache_key$slice_range;
+        proxy_cache_bypass $edge_cache_unready;
+        proxy_no_cache $edge_cache_unready;
+        proxy_cache_valid 200 206 ${CACHE_VALID};
         proxy_cache_lock on;
         proxy_cache_lock_age 10m;
         proxy_cache_lock_timeout 10m;
@@ -96,10 +205,11 @@ server {
         # 객체에 붙은 Cache-Control로 캐시 여부가 바뀌지 않게 위의 유효 기간만 쓴다
         proxy_ignore_headers Cache-Control Expires Set-Cookie;
         add_header X-Cache-Status $upstream_cache_status always;
-        add_header X-Edge-ID $edge_id always;
+        add_header X-Cache-Pod $hostname always;
 
-        # S3 인터페이스 엔드포인트(VPCE)로 서명 없이 path-style로 읽는다. 버킷 정책이 VPCE 경유 firmware/* 읽기만 허용한다
-        proxy_pass https://origin/${ORIGIN_BUCKET}$edge_origin_uri;
+        # S3 인터페이스 엔드포인트(VPCE)로 서명 없이 path-style로 읽는다. 버킷 정책이 VPCE 경유 firmware/* 읽기만 허용한다.
+        # 앞 블록이 쿼리 없이 인코딩된 경로만 넘기므로 받은 그대로 붙인다
+        proxy_pass https://origin/${ORIGIN_BUCKET}$request_uri;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host ${ORIGIN_HOST};
@@ -120,7 +230,7 @@ server {
         proxy_hide_header x-amz-expiration;
         proxy_hide_header Set-Cookie;
 
-        # ListBucket 권한이 없으면 S3는 없는 객체에 403을 준다. 차량에는 404로 준다
+        # ListBucket 권한이 없으면 S3는 없는 객체에 403을 준다. 앞 블록에는 404로 준다
         proxy_intercept_errors on;
         error_page 403 404 = @origin_not_found;
     }
@@ -145,8 +255,32 @@ server {
         stub_status;
     }
 
+    # edge_peers에 받을 파드가 하나라도 있는지 본다. 없으면 502가 나고, 앞 블록은 자기 조각 캐시 블록을 쓴다
+    location = /peer_probe {
+        set $edge_path "";
+        proxy_pass http://edge_peers/__ready;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        # 확인 한 번이 다음 주기(3초) 전에 끝나게 한다
+        proxy_connect_timeout 500ms;
+        proxy_read_timeout 1s;
+        proxy_next_upstream error timeout;
+        proxy_next_upstream_tries 3;
+        proxy_next_upstream_timeout 2s;
+    }
+
+    location @peer_probe {
+        js_periodic edge.probePeers interval=3s;
+    }
+
     # 서버에서 차단 목록을 5초마다 받는다. 요청으로 부르는 곳이 아니라 worker 하나가 주기적으로 실행한다
     location @blocklist_sync {
         js_periodic edge.syncBlocklist interval=5s;
+    }
+
+    location @purge_sync {
+        # 서버는 퍼지 경로를 한 번에 최대 1,000건 돌려준다.
+        js_fetch_max_response_buffer_size 4m;
+        js_periodic edge.syncPurges interval=5s;
     }
 }

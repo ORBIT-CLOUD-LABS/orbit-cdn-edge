@@ -19,7 +19,9 @@ orbit_match() {
 : "${CDN_URL_SIGNING_PREVIOUS_SECRET:=}"
 : "${EDGE_BLOCKLIST_CA_FILE:=/etc/ssl/certs/ca-certificates.crt}"
 : "${EDGE_RESOLVER:=$(awk '$1 == "nameserver" { print $2; exit }' /etc/resolv.conf 2> /dev/null)}"
-export EDGE_BLOCKLIST_CA_FILE EDGE_RESOLVER
+: "${EDGE_PEER_HOST:=}"
+: "${SLICE_SIZE:=10m}"
+export EDGE_BLOCKLIST_CA_FILE EDGE_RESOLVER EDGE_PEER_HOST SLICE_SIZE
 export ORIGIN_CA_FILE CACHE_MAX_SIZE CACHE_INACTIVE CACHE_VALID \
     CDN_URL_SIGNING_PREVIOUS_KEY_ID CDN_URL_SIGNING_PREVIOUS_SECRET
 
@@ -60,9 +62,31 @@ fi
 # 차단 목록: 서버 내부 API 주소와 Edge 토큰(서버 orbit.cdn-edge.token과 같은 Vault 값)
 orbit_match "${EDGE_BLOCKLIST_URL:-}" '^https://[A-Za-z0-9.-]+(:[0-9]+)?/[^[:space:]]*$' \
     || orbit_fail "EDGE_BLOCKLIST_URL이 없거나 https:// 주소가 아닙니다"
+orbit_match "${EDGE_PURGE_URL:-}" '^https://[A-Za-z0-9.-]+(:[0-9]+)?/[^[:space:]#]*$' \
+    || orbit_fail "EDGE_PURGE_URL이 없거나 https:// 주소가 아닙니다"
+# 컨테이너가 재시작되어 공유 메모리가 비어도 emptyDir의 이전 캐시 키를 재사용하지 않는다.
+read -r EDGE_CACHE_EPOCH < /proc/sys/kernel/random/uuid || orbit_fail "캐시 세대를 초기화할 수 없습니다"
+export EDGE_CACHE_EPOCH
 [ "${#CDN_EDGE_TOKEN}" -ge 32 ] || orbit_fail "CDN_EDGE_TOKEN이 없거나 32자보다 짧습니다"
 [ -r "$EDGE_BLOCKLIST_CA_FILE" ] || orbit_fail "EDGE_BLOCKLIST_CA_FILE을 읽을 수 없습니다"
 orbit_match "${EDGE_RESOLVER:-}" '^[0-9.]+$' || orbit_fail "EDGE_RESOLVER가 없거나 IPv4 주소가 아닙니다"
+
+# 조각 캐시: 조각 크기와 같은 Edge의 파드를 찾을 이름(headless Service). 이름이 없으면 자기 캐시만 쓴다(로컬 실행·시험)
+orbit_match "$SLICE_SIZE" '^[1-9][0-9]*[km]$' || orbit_fail "SLICE_SIZE 형식이 아닙니다 (예: 10m)"
+case "$SLICE_SIZE" in
+    *k) EDGE_SLICE_BYTES=$((${SLICE_SIZE%k} * 1024)) ;;
+    *m) EDGE_SLICE_BYTES=$((${SLICE_SIZE%m} * 1048576)) ;;
+esac
+# 퍼지는 경로의 조각 파일을 하나씩 지운다. 조각이 너무 작으면 지울 파일 수가 늘어 동기화가 느려진다
+[ "$EDGE_SLICE_BYTES" -ge 1048576 ] || orbit_fail "SLICE_SIZE가 1m보다 작습니다"
+if [ -n "$EDGE_PEER_HOST" ]; then
+    orbit_match "$EDGE_PEER_HOST" '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$' || orbit_fail "EDGE_PEER_HOST가 DNS 이름이 아닙니다"
+    # headless Service의 SRV 레코드(_peer._tcp.<이름>)로 파드마다 이름과 포트를 받는다. Service의 포트 이름이 peer여야 한다
+    EDGE_PEER_SERVER="$EDGE_PEER_HOST service=peer resolve"
+else
+    EDGE_PEER_SERVER="127.0.0.1:8082"
+fi
+export EDGE_SLICE_BYTES EDGE_PEER_SERVER
 
 orbit_match "$CACHE_MAX_SIZE" '^[0-9]+[kmg]?$' || orbit_fail "CACHE_MAX_SIZE 형식이 아닙니다 (예: 20g)"
 orbit_match "$CACHE_INACTIVE" '^[0-9]+[smhd]$' || orbit_fail "CACHE_INACTIVE 형식이 아닙니다 (예: 7d)"
