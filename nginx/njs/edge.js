@@ -4,10 +4,17 @@
 // 다운로드 요청은 공유 메모리만 보므로 요청마다 서버를 부르지 않는다.
 // 서버를 부르지 못하면 마지막으로 받은 목록을 그대로 쓴다. 서버가 잠깐 죽어도 이미 발급된 URL로는 받을 수 있어야 하기 때문이다.
 
+import crypto from 'crypto';
+import fs from 'fs';
+
 const dict = ngx.shared.blocklist;
 const PATH_KEY = 'path:';
 const LAST_RESULT_KEY = 'meta:last_result';
+const LAST_PURGE_ID_KEY = 'meta:last_id';
+const CACHE_GENERATION_KEY = 'meta:generation';
+const DEFAULT_GENERATION_KEY = 'meta:default_generation';
 const MAX_KEYS = 100000;
+const FIRMWARE_CACHE_PATH = '/var/cache/nginx/firmware';
 
 // error_log 수준이 warn이라 동기화 결과도 warn으로 남긴다. 5초마다 같은 줄이 쌓이지 않게
 // 목록이 바뀌었을 때, 처음 받았을 때, 실패 상태가 바뀌었을 때(실패 시작, 다른 실패, 복구)만 남긴다
@@ -93,4 +100,136 @@ function blocked(r) {
     return dict.has(PATH_KEY + r.variables.edge_path) ? '1' : '';
 }
 
-export default { syncBlocklist, blocked };
+function reportPurge(purge, result, removed) {
+    const previous = purge.get(LAST_RESULT_KEY);
+    purge.set(LAST_RESULT_KEY, result);
+    if (removed > 0 || previous !== result) {
+        ngx.log(ngx.WARN, JSON.stringify({
+            event: 'purge_sync', edge_id: process.env.EDGE_ID, result: result, removed: removed
+        }));
+    }
+}
+
+function readPurges(body, after) {
+    const data = body && body.isSuccess === true && body.data;
+    if (!data || !Number.isSafeInteger(data.lastId) || data.lastId < 0 || !Array.isArray(data.paths)) {
+        return null;
+    }
+    if (after === undefined) {
+        return data.paths.length === 0 ? data : null;
+    }
+    if (data.lastId < after || (data.lastId > after && data.paths.length === 0)) {
+        return null;
+    }
+    const validPaths = data.paths.every(function (path) {
+        return typeof path === 'string' && path.startsWith('/firmware/') && path.length > '/firmware/'.length;
+    });
+    return validPaths ? data : null;
+}
+
+function currentCacheKey(path) {
+    const generation = ngx.shared.cache_generations.get(path) || ngx.shared.purge.get(DEFAULT_GENERATION_KEY) || '0';
+    return process.env.EDGE_CACHE_EPOCH + ':' + generation + ':' + path;
+}
+
+function cacheKey(r) {
+    return currentCacheKey(r.variables.edge_path);
+}
+
+function cacheUnready() {
+    return ngx.shared.purge.has(LAST_PURGE_ID_KEY) ? '0' : '1';
+}
+
+function removeCachedFile(cacheKey) {
+    const key = crypto.createHash('md5').update(cacheKey).digest('hex');
+    // levels=1:2 (nginx/templates/edge.conf.template)
+    const file = FIRMWARE_CACHE_PATH + '/' + key.slice(-1) + '/' + key.slice(-3, -1) + '/' + key;
+    try {
+        fs.unlinkSync(file);
+        return true;
+    } catch (e) {
+        if (e.code === 'ENOENT') {
+            return false;
+        }
+        throw e;
+    }
+}
+
+function updateCacheGeneration(path, generation) {
+    const generations = ngx.shared.cache_generations;
+    try {
+        generations.set(path, generation);
+    } catch (e) {
+        if (e.name !== 'SharedMemoryError') {
+            throw e;
+        }
+        // 공간이 다 차면 전체 기본 세대를 바꾼 뒤 경로별 상태를 비운다. 옛 키로 돌아가지 않는다.
+        ngx.shared.purge.set(DEFAULT_GENERATION_KEY, String(generation));
+        generations.clear();
+    }
+}
+
+async function syncPurges() {
+    const purge = ngx.shared.purge;
+    const url = process.env.EDGE_PURGE_URL;
+    // 새 캐시 세대는 비어 있으므로 서버에서 시작 위치만 받는다. 그 전에는 캐시를 사용하지 않는다.
+    const lastId = purge.get(LAST_PURGE_ID_KEY);
+    const after = lastId === undefined ? undefined : Number(lastId);
+    const separator = url.includes('?') ? '&' : '?';
+    const requestUrl = after === undefined ? url : url + separator + 'after=' + after;
+    let response;
+    try {
+        response = await ngx.fetch(requestUrl, {
+            headers: { 'X-Cdn-Token': process.env.CDN_EDGE_TOKEN }
+        });
+    } catch (e) {
+        reportPurge(purge, 'fetch_failed', 0);
+        return;
+    }
+    if (response.status !== 200) {
+        reportPurge(purge, 'http_' + response.status, 0);
+        return;
+    }
+    let list;
+    try {
+        list = readPurges(await response.json(), after);
+    } catch (e) {
+        list = null;
+    }
+    if (!list) {
+        reportPurge(purge, 'invalid_body', 0);
+        return;
+    }
+
+    let removed = 0;
+    try {
+        // 서버는 같은 lastId로도 경로를 내려줄 수 있으므로 매번 처리한다.
+        if (list.paths.length > 0) {
+            const generation = Number(purge.get(CACHE_GENERATION_KEY) || '0') + 1;
+            purge.set(CACHE_GENERATION_KEY, String(generation));
+            for (let i = 0; i < list.paths.length; i++) {
+                const path = list.paths[i];
+                const previousKey = currentCacheKey(path);
+                // 진행 중인 Origin 요청은 이전 키를 쓴다. 새 요청은 아래에서 바꾼 키로만 조회한다.
+                let deleted;
+                try {
+                    deleted = removeCachedFile(previousKey);
+                } catch (e) {
+                    reportPurge(purge, 'unlink_failed', removed);
+                    return;
+                }
+                updateCacheGeneration(path, generation);
+                if (deleted) {
+                    removed++;
+                }
+            }
+        }
+        purge.set(LAST_PURGE_ID_KEY, String(list.lastId));
+    } catch (e) {
+        reportPurge(purge, 'store_failed', removed);
+        return;
+    }
+    reportPurge(purge, 'ok', removed);
+}
+
+export default { syncBlocklist, blocked, cacheKey, cacheUnready, syncPurges };
