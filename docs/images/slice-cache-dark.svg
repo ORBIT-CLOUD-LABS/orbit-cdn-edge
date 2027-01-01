@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 646" width="880" height="646" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Apple SD Gothic Neo','Noto Sans KR','Malgun Gothic',Pretendard,sans-serif" role="img" aria-label="조각 캐시: 첫 다운로드에서는 조각마다 담당 파드가 Origin에서 받아 저장하고, 이후 다운로드는 어느 파드가 받아도 담당 파드의 캐시를 사용하며, 담당 파드 중단 시 다른 파드가 그 조각을 이어받는다">
+<title>조각 캐시: 첫 다운로드에서는 조각마다 담당 파드가 Origin에서 받아 저장하고, 이후 다운로드는 어느 파드가 받아도 담당 파드의 캐시를 사용하며, 담당 파드 중단 시 다른 파드가 그 조각을 이어받는다</title>
+<rect x="0.75" y="0.75" width="878.5" height="204.5" rx="14" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+<circle cx="32" cy="73.0" r="12" fill="#a592ff"/>
+<text x="32" y="77.5" font-size="12.5" font-weight="700" fill="#0d1117" text-anchor="middle">1</text>
+<text x="52" y="78.0" font-size="14.5" font-weight="700" fill="#f0f6fc" text-anchor="start">첫 다운로드</text>
+<text x="20" y="107.0" font-size="12" font-weight="400" fill="#9198a1" text-anchor="start">조각마다 담당 파드가</text>
+<text x="20" y="126.0" font-size="12" font-weight="400" fill="#9198a1" text-anchor="start">Origin에서 다운로드해 저장</text>
+<rect x="336" y="13.0" width="400" height="84" rx="12" fill="#0d1117" stroke="#6ea8ff" stroke-width="1.5"/>
+<g>
+<text x="404.0" y="49.0" font-size="13" font-weight="700" fill="#6ea8ff" text-anchor="middle">파드 1</text>
+<rect x="350" y="25.0" width="108" height="60" rx="8" fill="none" stroke="#3d444d" stroke-width="1.25"/>
+<text x="404.0" y="68.0" font-size="11.5" font-weight="400" fill="#9198a1" text-anchor="middle">앞 블록</text>
+<rect x="556" y="25.0" width="166" height="60" rx="8" fill="none" stroke="#3d444d" stroke-width="1.25"/>
+<text x="568" y="40.0" font-size="11" font-weight="400" fill="#9198a1" text-anchor="start">조각 캐시</text>
+<rect x="568" y="45.0" width="31" height="34" rx="6" fill="#6ea8ff" stroke="none" stroke-width="1"/>
+<text x="583.5" y="67.0" font-size="13.5" font-weight="700" fill="#0d1117" text-anchor="middle">1</text>
+<rect x="605.5" y="45.5" width="30" height="33" rx="6" fill="none" stroke="#3d444d" stroke-width="1"/>
+<rect x="642" y="45.0" width="31" height="34" rx="6" fill="#6ea8ff" stroke="none" stroke-width="1"/>
+<text x="657.5" y="67.0" font-size="13.5" font-weight="700" fill="#0d1117" text-anchor="middle">3</text>
+<rect x="679.5" y="45.5" width="30" height="33" rx="6" fill="none" stroke="#3d444d" stroke-width="1"/>
+</g>
+<rect x="336" y="109.0" width="400" height="84" rx="12" fill="#0d1117" stroke="#f2a93b" stroke-width="1.5"/>
+<g>
+<text x="404.0" y="145.0" font-size="13" font-weight="700" fill="#f2a93b" text-anchor="middle">파드 2</text>
+<rect x="350" y="121.0" width="108" height="60" rx="8" fill="none" stroke="#3d444d" stroke-width="1.25"/>
+<text x="404.0" y="164.0" font-size="11.5" font-weight="400" fill="#9198a1" text-anchor="middle">앞 블록</text>
+<rect x="556" y="121.0" width="166" height="60" rx="8" fill="none" stroke="#3d444d" stroke-width="1.25"/>
+<text x="568" y="136.0" font-size="11" font-weight="400" fill="#9198a1" text-anchor="start">조각 캐시</text>
+<rect x="568.5" y="141.5" width="30" height="33" rx="6" fill="none" stroke="#3d444d" stroke-width="1"/>
+<rect x="605" y="141.0" width="31" height="34" rx="6" fill="#f2a93b" stroke="none" stroke-width="1"/>
+<text x="620.5" y="163.0" font-size="13.5" font-weight="700" fill="#0d1117" text-anchor="middle">2</text>
+<rect x="642.5" y="141.5" width="30" height="33" rx="6" fill="none" stroke="#3d444d" stroke-width="1"/>
+<rect x="679" y="141.0" width="31" height="34" rx="6" fill="#f2a93b" stroke="none" stroke-width="1"/>
+<text x="694.5" y="163.0" font-size="13.5" font-weight="700" fill="#0d1117" text-anchor="middle">4</text>
+</g>
+<rect x="230" y="39.0" width="64" height="32" rx="10" fill="#0d1117" stroke="#7d8590" stroke-width="1.5"/>
+<text x="262" y="59.5" font-size="12.5" font-weight="700" fill="#f0f6fc" text-anchor="middle">차량 A</text>
+<path d="M347.0 55.0L338.0 50.0L338.0 60.0Z" fill="#7d8590"/>
+<path d="M296.0 55.0L339.0 55.0" fill="none" stroke="#7d8590" stroke-width="2" stroke-linecap="round"/>
+<path d="M553.0 46.0L544.0 41.0L544.0 51.0Z" fill="#6ea8ff"/>
+<path d="M460.0 46.0L545.0 46.0" fill="none" stroke="#6ea8ff" stroke-width="2" stroke-linecap="round"/>
+<path d="M553.0 151.0L544.0 146.0L544.0 156.0Z" fill="#f2a93b"/>
+<path d="M460.0 64.0L497.0 64.0Q507.0 64.0 507.0 74.0L507.0 141.0Q507.0 151.0 517.0 151.0L545.0 151.0" fill="none" stroke="#f2a93b" stroke-width="2" stroke-linecap="round"/>
+<rect x="774" y="73.0" width="88" height="60" rx="12" fill="#0d1117" stroke="#7d8590" stroke-width="1.5"/>
+<text x="818" y="101.0" font-size="13" font-weight="700" fill="#f0f6fc" text-anchor="middle">Origin</text>
+<text x="818" y="119.0" font-size="11.5" font-weight="400" fill="#9198a1" text-anchor="middle">S3</text>
+<path d="M818.0 70.0L813.0 61.0L823.0 61.0Z" fill="#6ea8ff"/>
+<path d="M738.0 55.0L808.0 55.0Q818.0 55.0 818.0 65.0L818.0 62.0" fill="none" stroke="#6ea8ff" stroke-width="2" stroke-linecap="round"/>
+<path d="M818.0 136.0L823.0 145.0L813.0 145.0Z" fill="#f2a93b"/>
+<path d="M738.0 151.0L808.0 151.0Q818.0 151.0 818.0 141.0L818.0 144.0" fill="none" stroke="#f2a93b" stroke-width="2" stroke-linecap="round"/>
+<rect x="0.75" y="220.75" width="878.5" height="204.5" rx="14" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+<circle cx="32" cy="293.0" r="12" fill="#a592ff"/>
+<text x="32" y="297.5" font-size="12.5" font-weight="700" fill="#0d1117" text-anchor="middle">2</text>
+<text x="52" y="298.0" font-size="14.5" font-weight="700" fill="#f0f6fc" text-anchor="start">이후 다운로드</text>
+<text x="20" y="327.0" font-size="12" font-weight="400" fill="#9198a1" text-anchor="start">요청을 받은 파드와 관계없이</text>
+<text x="20" y="346.0" font-size="12" font-weight="400" fill="#9198a1" text-anchor="start">담당 파드의 캐시에서 응답</text>
+<rect x="336" y="233.0" width="400" height="84" rx="12" fill="#0d1117" stroke="#6ea8ff" stroke-width="1.5"/>
+<g>
+<text x="404.0" y="269.0" font-size="13" font-weight="700" fill="#6ea8ff" text-anchor="middle">파드 1</text>
+<rect x="350" y="245.0" width="108" height="60" rx="8" fill="none" stroke="#3d444d" stroke-width="1.25"/>
+<text x="404.0" y="288.0" font-size="11.5" font-weight="400" fill="#9198a1" text-anchor="middle">앞 블록</text>
+<rect x="556" y="245.0" width="166" height="60" rx="8" fill="none" stroke="#3d444d" stroke-width="1.25"/>
+<text x="568" y="260.0" font-size="11" font-weight="400" fill="#9198a1" text-anchor="start">조각 캐시</text>
+<rect x="568" y="265.0" width="31" height="34" rx="6" fill="#6ea8ff" stroke="none" stroke-width="1"/>
+<text x="583.5" y="287.0" font-size="13.5" font-weight="700" fill="#0d1117" text-anchor="middle">1</text>
+<rect x="605.5" y="265.5" width="30" height="33" rx="6" fill="none" stroke="#3d444d" stroke-width="1"/>
+<rect x="642" y="265.0" width="31" height="34" rx="6" fill="#6ea8ff" stroke="none" stroke-width="1"/>
+<text x="657.5" y="287.0" font-size="13.5" font-weight="700" fill="#0d1117" text-anchor="middle">3</text>
+<rect x="679.5" y="265.5" width="30" height="33" rx="6" fill="none" stroke="#3d444d" stroke-width="1"/>
+</g>
+<rect x="336" y="329.0" width="400" height="84" rx="12" fill="#0d1117" stroke="#f2a93b" stroke-width="1.5"/>
+<g>
+<text x="404.0" y="365.0" font-size="13" font-weight="700" fill="#f2a93b" text-anchor="middle">파드 2</text>
+<rect x="350" y="341.0" width="108" height="60" rx="8" fill="none" stroke="#3d444d" stroke-width="1.25"/>
+<text x="404.0" y="384.0" font-size="11.5" font-weight="400" fill="#9198a1" text-anchor="middle">앞 블록</text>
+<rect x="556" y="341.0" width="166" height="60" rx="8" fill="none" stroke="#3d444d" stroke-width="1.25"/>
+<text x="568" y="356.0" font-size="11" font-weight="400" fill="#9198a1" text-anchor="start">조각 캐시</text>
+<rect x="568.5" y="361.5" width="30" height="33" rx="6" fill="none" stroke="#3d444d" stroke-width="1"/>
+<rect x="605" y="361.0" width="31" height="34" rx="6" fill="#f2a93b" stroke="none" stroke-width="1"/>
+<text x="620.5" y="383.0" font-size="13.5" font-weight="700" fill="#0d1117" text-anchor="middle">2</text>
+<rect x="642.5" y="361.5" width="30" height="33" rx="6" fill="none" stroke="#3d444d" stroke-width="1"/>
+<rect x="679" y="361.0" width="31" height="34" rx="6" fill="#f2a93b" stroke="none" stroke-width="1"/>
+<text x="694.5" y="383.0" font-size="13.5" font-weight="700" fill="#0d1117" text-anchor="middle">4</text>
+</g>
+<rect x="230" y="355.0" width="64" height="32" rx="10" fill="#0d1117" stroke="#7d8590" stroke-width="1.5"/>
+<text x="262" y="375.5" font-size="12.5" font-weight="700" fill="#f0f6fc" text-anchor="middle">차량 B</text>
+<path d="M347.0 371.0L338.0 366.0L338.0 376.0Z" fill="#7d8590"/>
+<path d="M296.0 371.0L339.0 371.0" fill="none" stroke="#7d8590" stroke-width="2" stroke-linecap="round"/>
+<path d="M553.0 362.0L544.0 357.0L544.0 367.0Z" fill="#f2a93b"/>
+<path d="M460.0 362.0L545.0 362.0" fill="none" stroke="#f2a93b" stroke-width="2" stroke-linecap="round"/>
+<path d="M553.0 275.0L544.0 270.0L544.0 280.0Z" fill="#6ea8ff"/>
+<path d="M460.0 380.0L497.0 380.0Q507.0 380.0 507.0 370.0L507.0 285.0Q507.0 275.0 517.0 275.0L545.0 275.0" fill="none" stroke="#6ea8ff" stroke-width="2" stroke-linecap="round"/>
+<rect x="774" y="293.0" width="88" height="60" rx="12" fill="#0d1117" stroke="#3d444d" stroke-width="1.5"/>
+<text x="818" y="321.0" font-size="13" font-weight="700" fill="#9198a1" text-anchor="middle">Origin</text>
+<text x="818" y="339.0" font-size="11.5" font-weight="400" fill="#9198a1" text-anchor="middle">S3</text>
+<text x="818" y="373.0" font-size="11.5" font-weight="400" fill="#9198a1" text-anchor="middle">요청 없음</text>
+<rect x="0.75" y="440.75" width="878.5" height="204.5" rx="14" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+<circle cx="32" cy="513.0" r="12" fill="#a592ff"/>
+<text x="32" y="517.5" font-size="12.5" font-weight="700" fill="#0d1117" text-anchor="middle">3</text>
+<text x="52" y="518.0" font-size="14.5" font-weight="700" fill="#f0f6fc" text-anchor="start">담당 파드 중단</text>
+<text x="20" y="547.0" font-size="12" font-weight="400" fill="#9198a1" text-anchor="start">1초 안에 다음 파드로 전환해</text>
+<text x="20" y="566.0" font-size="12" font-weight="400" fill="#9198a1" text-anchor="start">중단된 파드의 조각을 저장</text>
+<rect x="336" y="453.0" width="400" height="84" rx="12" fill="#0d1117" stroke="#6ea8ff" stroke-width="1.5"/>
+<g>
+<text x="404.0" y="489.0" font-size="13" font-weight="700" fill="#6ea8ff" text-anchor="middle">파드 1</text>
+<rect x="350" y="465.0" width="108" height="60" rx="8" fill="none" stroke="#3d444d" stroke-width="1.25"/>
+<text x="404.0" y="508.0" font-size="11.5" font-weight="400" fill="#9198a1" text-anchor="middle">앞 블록</text>
+<rect x="556" y="465.0" width="166" height="60" rx="8" fill="none" stroke="#3d444d" stroke-width="1.25"/>
+<text x="568" y="480.0" font-size="11" font-weight="400" fill="#9198a1" text-anchor="start">조각 캐시</text>
+<rect x="568" y="485.0" width="31" height="34" rx="6" fill="#6ea8ff" stroke="none" stroke-width="1"/>
+<text x="583.5" y="507.0" font-size="13.5" font-weight="700" fill="#0d1117" text-anchor="middle">1</text>
+<rect x="605" y="485.0" width="31" height="34" rx="6" fill="#6ea8ff" stroke="none" stroke-width="1"/>
+<text x="620.5" y="507.0" font-size="13.5" font-weight="700" fill="#0d1117" text-anchor="middle">2</text>
+<rect x="642" y="485.0" width="31" height="34" rx="6" fill="#6ea8ff" stroke="none" stroke-width="1"/>
+<text x="657.5" y="507.0" font-size="13.5" font-weight="700" fill="#0d1117" text-anchor="middle">3</text>
+<rect x="679" y="485.0" width="31" height="34" rx="6" fill="#6ea8ff" stroke="none" stroke-width="1"/>
+<text x="694.5" y="507.0" font-size="13.5" font-weight="700" fill="#0d1117" text-anchor="middle">4</text>
+</g>
+<rect x="336" y="549.0" width="400" height="84" rx="12" fill="#0d1117" stroke="#ff7b72" stroke-width="1.5"/>
+<g opacity=".4">
+<text x="404.0" y="585.0" font-size="13" font-weight="700" fill="#f2a93b" text-anchor="middle">파드 2</text>
+<rect x="350" y="561.0" width="108" height="60" rx="8" fill="none" stroke="#3d444d" stroke-width="1.25"/>
+<text x="404.0" y="604.0" font-size="11.5" font-weight="400" fill="#9198a1" text-anchor="middle">앞 블록</text>
+<rect x="556" y="561.0" width="166" height="60" rx="8" fill="none" stroke="#3d444d" stroke-width="1.25"/>
+<text x="568" y="576.0" font-size="11" font-weight="400" fill="#9198a1" text-anchor="start">조각 캐시</text>
+<rect x="568.5" y="581.5" width="30" height="33" rx="6" fill="none" stroke="#3d444d" stroke-width="1"/>
+<rect x="605" y="581.0" width="31" height="34" rx="6" fill="#f2a93b" stroke="none" stroke-width="1"/>
+<text x="620.5" y="603.0" font-size="13.5" font-weight="700" fill="#0d1117" text-anchor="middle">2</text>
+<rect x="642.5" y="581.5" width="30" height="33" rx="6" fill="none" stroke="#3d444d" stroke-width="1"/>
+<rect x="679" y="581.0" width="31" height="34" rx="6" fill="#f2a93b" stroke="none" stroke-width="1"/>
+<text x="694.5" y="603.0" font-size="13.5" font-weight="700" fill="#0d1117" text-anchor="middle">4</text>
+</g>
+<text x="507.0" y="595.5" font-size="12.5" font-weight="700" fill="#ff7b72" text-anchor="middle">중단</text>
+<rect x="230" y="479.0" width="64" height="32" rx="10" fill="#0d1117" stroke="#7d8590" stroke-width="1.5"/>
+<text x="262" y="499.5" font-size="12.5" font-weight="700" fill="#f0f6fc" text-anchor="middle">차량 A</text>
+<path d="M347.0 495.0L338.0 490.0L338.0 500.0Z" fill="#7d8590"/>
+<path d="M296.0 495.0L339.0 495.0" fill="none" stroke="#7d8590" stroke-width="2" stroke-linecap="round"/>
+<path d="M553.0 495.0L544.0 490.0L544.0 500.0Z" fill="#6ea8ff"/>
+<path d="M460.0 495.0L545.0 495.0" fill="none" stroke="#6ea8ff" stroke-width="2" stroke-linecap="round"/>
+<rect x="774" y="513.0" width="88" height="60" rx="12" fill="#0d1117" stroke="#7d8590" stroke-width="1.5"/>
+<text x="818" y="541.0" font-size="13" font-weight="700" fill="#f0f6fc" text-anchor="middle">Origin</text>
+<text x="818" y="559.0" font-size="11.5" font-weight="400" fill="#9198a1" text-anchor="middle">S3</text>
+<path d="M818.0 510.0L813.0 501.0L823.0 501.0Z" fill="#6ea8ff"/>
+<path d="M738.0 495.0L808.0 495.0Q818.0 495.0 818.0 505.0L818.0 502.0" fill="none" stroke="#6ea8ff" stroke-width="2" stroke-linecap="round"/>
+</svg>
